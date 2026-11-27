@@ -60,14 +60,31 @@ async function loadDocuments(attachments: Attachment[], download: (path: string)
 
 function parseFields(text: string | undefined, who: string): Fields {
   if (!text?.trim()) throw new ProviderError(who + " returned no usable extraction. Try clearer documents.");
+  let raw: unknown;
   try {
     // Some models wrap JSON in a code fence or use null for unknown values.
     const json = text.trim().replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "");
-    return extractionSchema.parse(JSON.parse(json, (_key, value) => value === null ? undefined : value));
-  } catch (error) {
-    if (error instanceof SyntaxError || error instanceof z.ZodError) throw new ProviderError(who + " returned incomplete or invalid fields. Retry or use a structured packet.");
-    throw error;
+    raw = JSON.parse(json, (_key, value) => value === null ? undefined : value);
+  } catch {
+    throw new ProviderError(who + " did not return valid JSON. Retry, or use clearer documents or a structured packet.");
   }
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new ProviderError(who + " did not return a claim object. Retry or use a structured packet.");
+  // Check each field on its own so one badly formatted value does not discard everything else.
+  // Dropped fields are treated as "not found", and the claim checks report anything still missing.
+  const found = raw as Record<string, unknown>;
+  const kept: Record<string, unknown> = {};
+  const dropped: string[] = [];
+  for (const [key, schema] of Object.entries(extractionSchema.shape)) {
+    let value = found[key];
+    if (value === undefined) continue;
+    if (key === "verifiedKinds" && Array.isArray(value)) value = value.filter((kind) => (documentKinds as readonly unknown[]).includes(kind));
+    let result = schema.safeParse(value);
+    if (!result.success && typeof value === "string" && /^\d+$/.test(value.trim())) result = schema.safeParse(Number(value));
+    if (result.success) kept[key] = result.data; else dropped.push(key);
+  }
+  if (dropped.length) console.error("[extract] " + who + " fields dropped as invalid", dropped);
+  if (!Object.keys(kept).length) throw new ProviderError(who + " returned no recognizable claim fields. Retry or use a structured packet.");
+  return { verifiedKinds: [], ...kept } as Fields;
 }
 
 async function askGemini(loaded: Loaded[], key: string, budgetMs: number, retries: number): Promise<string | undefined> {

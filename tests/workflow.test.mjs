@@ -184,6 +184,33 @@ test("OpenRouter backs up Gemini and reports both failures", async (t) => {
   assert.equal(calls.length, 0);
 });
 
+test("one badly formatted field does not discard the rest of an extraction", async (t) => {
+  const names = ["GEMINI_API_KEY", "OPENROUTER_API_KEY"];
+  const saved = Object.fromEntries(names.map((name) => [name, process.env[name]]));
+  t.after(() => { for (const name of names) { if (saved[name] === undefined) delete process.env[name]; else process.env[name] = saved[name]; } });
+  delete process.env.GEMINI_API_KEY;
+  process.env.OPENROUTER_API_KEY = "router-test";
+  const empty = { ...samples[0].packet, patient: "", diagnosis: "", admission: "", declared: 0, lines: [], documents: [] };
+  const file = { name: "advice.pdf", path: "example", kind: "Admission advice" };
+  const download = async () => new Blob(["%PDF-1.7 fixture"], { type: "application/pdf" });
+  const answer = (fields) => Response.json({ choices: [{ message: { content: JSON.stringify(fields) } }] });
+  const provider = t.mock.method(globalThis, "fetch", async () => answer({
+    patient: "Anika Rao", admission: "2026-11-12", diagnosis: "Appendicitis", age: "42", declared: "about 48,000", discharge: "12 Nov",
+    verifiedKinds: ["Admission advice", "not a document type"]
+  }));
+  const packet = await extractPacket(empty, [file], download);
+  assert.equal(packet.patient, "Anika Rao");
+  assert.equal(packet.age, 42);
+  assert.equal(packet.declared, 0);
+  assert.equal(packet.discharge, empty.discharge);
+  assert.deepEqual(packet.documents, ["Admission advice"]);
+
+  provider.mock.mockImplementation(async () => new Response(JSON.stringify({ choices: [{ message: { content: "I cannot read this." } }] })));
+  await assert.rejects(extractPacket(empty, [file], download), /did not return valid JSON/);
+  provider.mock.mockImplementation(async () => answer({ unrelated: true }));
+  await assert.rejects(extractPacket(empty, [file], download), /no recognizable claim fields/);
+});
+
 test("co-pay is applied once to the admissible amount", () => {
   const packet = samples.find((item) => item.id === "CLM-015").packet;
   assert.equal(analyze(packet).estimate, 4132500);
