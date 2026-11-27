@@ -8,6 +8,7 @@ import { samples } from "@/lib/samples";
 import { readBill } from "@/lib/csv";
 import { patientView, type PatientClaim } from "@/lib/patient";
 import PatientQuestions from "./patient-questions";
+import LoginScreen from "./login-screen";
 
 const roles = ["Hospital Desk", "Reviewer Workbench", "Patient Portal"] as const;
 type Role = typeof roles[number];
@@ -36,8 +37,6 @@ export default function Workspace({ hosted }: { hosted: boolean }) {
   const signedInUser = useRef<string | null>(null);
   const [roleLoaded, setRoleLoaded] = useState(!hosted);
   const [ready, setReady] = useState(false);
-  const [email, setEmail] = useState("");
-  const [password, setPassword] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState("");
   const [progress, setProgress] = useState(-1);
@@ -277,15 +276,15 @@ export default function Workspace({ hosted }: { hosted: boolean }) {
     });
   }
 
-  async function login(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
+  async function login(email: string, password: string) {
     if (!client) return;
     await run("Signing in", async () => {
       const { error: failure } = await client.auth.signInWithPassword({ email, password });
       if (failure) throw new Error(failure.message);
-      setPassword("");
     });
   }
+
+  if (hosted && !access) return <LoginScreen onSignIn={login} ready={ready} busy={!!busy} error={error}/>;
 
   return <>
     <header className="app-header">
@@ -304,15 +303,7 @@ export default function Workspace({ hosted }: { hosted: boolean }) {
         <div><b>{claim?.status === "Hospital action required" || claim?.status === "Queried" ? "Why is it waiting?" : "Claim status"}</b><span>{info.reason}</span></div>
       </div>}
     </header>
-    {hosted && !access ? <main className="sign-in">
-      <section className="panel"><h1>Sign in</h1><p className="muted">Use an assigned hospital, reviewer, or patient demo account.</p>
-      <form className="stack" onSubmit={login}>
-        <label>Email<input type="email" value={email} onChange={(event) => setEmail(event.target.value)} required /></label>
-        <label>Password<input type="password" value={password} onChange={(event) => setPassword(event.target.value)} required /></label>
-        {error && <p className="error" role="alert">{error}</p>}
-        <button className="primary" disabled={!ready || !!busy}>{busy || "Sign in"}</button>
-      </form></section>
-    </main> : hosted && !roleLoaded ? <main className="page" aria-live="polite">{error || "Loading assigned claims…"}</main> : <div className={info && role !== roles[2] ? "app-frame has-context" : "app-frame"}>
+    {hosted && !roleLoaded ? <main className="page" aria-live="polite">{error || "Loading assigned claims…"}</main> : <div className={info && role !== roles[2] ? "app-frame has-context" : "app-frame"}>
     <aside className="sidebar">
       {role === roles[2] ? <nav className="side-links" aria-label="Patient portal sections">
         <a className="side-active" href="#claim-status"><HeartPulse size={19}/> Claim status</a>
