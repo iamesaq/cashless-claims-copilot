@@ -6,7 +6,7 @@ import { samples } from "@/lib/samples";
 import { respondToQuery } from "@/lib/claims";
 import { patientView } from "@/lib/patient";
 
-export const maxDuration = 90;
+export const maxDuration = 120;
 const labels = { hospital: "Hospital Desk", reviewer: "Reviewer Workbench", patient: "Patient Portal" } as const;
 type Role = keyof typeof labels;
 type Store = Awaited<ReturnType<typeof authorize>>["db"];

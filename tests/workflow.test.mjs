@@ -170,7 +170,7 @@ test("OpenRouter backs up Gemini and reports both failures", async (t) => {
   process.env.GEMINI_API_KEY = "gemini-test";
   const recovered = await extractPacket(sample.packet, [file], download);
   assert.ok(recovered.documents.includes(file.kind));
-  assert.equal(calls.filter((call) => call.url.includes("generativelanguage")).length, 4);
+  assert.equal(calls.filter((call) => call.url.includes("generativelanguage")).length, 2);
   assert.ok(calls.at(-1).url.includes("openrouter.ai"));
 
   // Both providers fail: the message names both.

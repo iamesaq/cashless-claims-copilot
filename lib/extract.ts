@@ -70,7 +70,7 @@ function parseFields(text: string | undefined, who: string): Fields {
   }
 }
 
-async function askGemini(loaded: Loaded[], key: string, budgetMs: number): Promise<string | undefined> {
+async function askGemini(loaded: Loaded[], key: string, budgetMs: number, retries: number): Promise<string | undefined> {
   const model = process.env.GEMINI_MODEL || "gemini-3.8-flash";
   const signal = AbortSignal.timeout(budgetMs);
   const started = Date.now();
@@ -133,7 +133,7 @@ async function askGemini(loaded: Loaded[], key: string, budgetMs: number): Promi
     let response = await generate();
     if (response.status === 400 && thinking) { thinking = undefined; response = await generate(); }
     // Google sometimes returns 503 "high demand". Retry with a short backoff, then try the backup model if one is set.
-    for (let attempt = 1; busy(response.status) && attempt <= 3; attempt++) {
+    for (let attempt = 1; busy(response.status) && attempt <= retries; attempt++) {
       phase = "waiting for Gemini, which is busy (retry " + attempt + ")";
       await pause(retryMs * attempt);
       signal.throwIfAborted();
@@ -245,11 +245,13 @@ export async function extractPacket(
   const routerKey = process.env.OPENROUTER_API_KEY;
   if (!geminiKey && !routerKey) throw new Error("Document extraction is unavailable. Ask the demo owner to configure a Gemini or OpenRouter key, or use a sample packet.");
   const loaded = await loadDocuments(attachments, download);
-  // With two providers, split the 90-second server limit so the backup still has time to run.
+  // Everything must finish inside the server's 120-second limit (and the 120-second claim lock).
+  // With a backup, Gemini gets 50 seconds and one retry. The backup gets whatever time remains, at least 40 seconds.
   const both = !!geminiKey && !!routerKey;
+  const deadline = Date.now() + 105_000;
   const providers: { name: string; run: () => Promise<Fields> }[] = [];
-  if (geminiKey) providers.push({ name: "Gemini", run: async () => parseFields(await askGemini(loaded, geminiKey, both ? 40_000 : 80_000), "Gemini") });
-  if (routerKey) providers.push({ name: "OpenRouter", run: async () => parseFields(await askOpenRouter(loaded, routerKey, both ? 35_000 : 80_000), "OpenRouter") });
+  if (geminiKey) providers.push({ name: "Gemini", run: async () => parseFields(await askGemini(loaded, geminiKey, both ? 50_000 : 100_000, both ? 1 : 3), "Gemini") });
+  if (routerKey) providers.push({ name: "OpenRouter", run: async () => parseFields(await askOpenRouter(loaded, routerKey, both ? Math.max(40_000, deadline - Date.now()) : 100_000), "OpenRouter") });
   const failures: string[] = [];
   for (const provider of providers) {
     try {
