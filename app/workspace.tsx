@@ -381,7 +381,7 @@ export default function Workspace({ hosted }: { hosted: boolean }) {
       </div>
     </aside>
     {menuOpen && <div className="drawer-backdrop" aria-hidden="true" onClick={() => setMenuOpen(false)}/>}
-    <main className={role === roles[2] ? "page patient-page" : "page"}>
+    <main className="page">
       <div className={role === roles[0] ? "sr-only" : "page-title"}>
         <div><h1>{role}</h1><p>{role === roles[0] ? "Prepare and submit cashless hospitalization claims." :
           role === roles[1] ? "Review claim evidence and record a decision." : "Track your cashless hospital claim."}</p></div>
@@ -524,7 +524,7 @@ export default function Workspace({ hosted }: { hosted: boolean }) {
           }}>{item}</button>)}</div>}
         </div> : <section className="panel"><h2>No claim selected</h2><p className="muted">Claims appear here once the hospital submits them.</p></section>}
       </div>}
-      {role === roles[2] && (activePatient ? <Patient claim={activePatient} list={patientClaims} select={setId}/> : <section className="panel" id="claim-status"><h2>No claim assigned</h2><p className="muted">Your claim will appear here once it is submitted.</p></section>)}
+      {role === roles[2] && (activePatient ? <Patient claim={activePatient} list={patientClaims} select={setId}/> : <section className="panel empty-queue" id="claim-status"><HeartPulse size={24} aria-hidden="true"/><h2>No claim yet</h2><p className="muted">Your claim appears here once your hospital starts it.</p></section>)}
     </main></div>}
     {decision && claim && <Modal labelledBy="decision-title" onDismiss={() => { if (!busy) setDecision(null); }}>
       <h2 id="decision-title">{decision} · {claim.id}</h2>
@@ -754,28 +754,77 @@ function Journey({ info, status, minutes }: { info: ReturnType<typeof journey>; 
   </section>;
 }
 
+const patientSteps = [
+  { title: "Hospital prepares the claim", detail: "Documents and pre-check" },
+  { title: "Insurer reviews", detail: "Policy and bill check" },
+  { title: "Decision", detail: "Approved amount and your share" }
+];
+
 function Patient({ claim, list, select }: { claim: PatientClaim; list: PatientClaim[]; select: (id: string) => void }) {
   const final = claim.status === "Approved" || claim.status === "Rejected";
   const queried = claim.status === "Queried";
   const payable = claim.approved ?? claim.estimate;
-  const statusLine = claim.status === "Approved" ? "Your claim has been approved" : claim.status === "Rejected" ? "Your claim was declined" :
-    queried ? "The insurer has asked your hospital for more information" : claim.next.reason;
-  const progress = final ? 3 : claim.next.owner === "Hospital" ? 1 : 2;
-  return <div className="stack">
-    {list.length > 1 && <label>Claim<select value={claim.id} onChange={(event) => select(event.target.value)}>{list.map((item) => <option key={item.id}>{item.id}</option>)}</select></label>}
-    <section className="panel patient-status" id="claim-status"><Badge value={claim.status === "Submitted" ? "In review" : claim.status}/><h2>{statusLine}</h2>
-      {claim.reason && <p>{claim.reason}</p>}
-      {claim.missing.length > 0 && <p className="patient-missing">Your hospital still needs to send: <strong>{claim.missing.join(", ")}</strong>.</p>}
-      <p>{claim.next.action}</p>
-      <div className="patient-meta"><span>Claim {claim.id}</span><span>{claim.next.owner === "Completed" ? "Review complete" : "With " + claim.next.owner.toLowerCase()}</span></div>
+  const share = payable === null ? null : Math.max(0, claim.declared - payable);
+  const statusLabel = claim.status === "Submitted" ? "In review" : claim.status;
+  const headline = claim.status === "Approved" ? "Your claim has been approved" : claim.status === "Rejected" ? "Your claim was declined"
+    : queried ? "The insurer asked your hospital for more information" : claim.next.reason.replace(/\.$/, "");
+  // 0: with the hospital, 1: with the insurer, 3: decided.
+  const stage = final ? 3 : claim.next.owner === "Hospital" ? 0 : 1;
+  return <>
+    {list.length > 1 && <div className="toolbar" role="group" aria-label="Claim selection">
+      <label className="claim-control">Claim<select value={claim.id} onChange={(event) => select(event.target.value)}>
+        {list.map((item) => <option key={item.id} value={item.id}>{item.id}</option>)}</select></label>
+    </div>}
+    <section className="journey" aria-label="Claim summary">
+      <div><small>Claim</small><strong>{claim.id}</strong></div>
+      <div><small>Status</small><strong>{statusLabel}</strong></div>
+      <div><small>With</small><strong>{claim.next.owner === "Completed" ? "Decision issued" : claim.next.owner}</strong></div>
+      <div><small>{final ? "Your share" : "Your estimated share"}</small><strong>{share === null ? "Pending review" : rupees(share)}</strong></div>
     </section>
-    <section className="panel" id="claim-timeline"><h2>Claim timeline</h2><ol className="steps patient-steps">
-      {["Submitted", "Document check", "Insurer review", "Decision"].map((stage, index) => <li key={stage} aria-current={index === progress ? "step" : undefined}><span className={"step-dot " + (index < progress || final ? "step-done" : index === progress ? "step-live" : "")}>{index < progress || final ? "✓" : index + 1}</span>{stage}</li>)}
-    </ol></section>
-    <section className="panel" id="claim-costs"><h2>{final ? "Final costs" : "Estimated costs"}</h2>
-      {payable !== null && <div className="cost-bar" aria-hidden="true"><div style={{ width: (claim.declared ? Math.min(100, payable / claim.declared * 100) : 0) + "%" }}/></div>}
-      <dl className="data-list"><dt>Hospital bill</dt><dd>{rupees(claim.declared)}</dd><dt>{final ? "Approved by insurance" : "Estimated insurance cover"}</dt><dd>{payable === null ? "Pending review" : rupees(payable)}</dd><dt>{final ? "Your share" : "Your estimated share"}</dt><dd>{payable === null ? "Pending review" : rupees(claim.declared - payable)}</dd></dl>
-    </section>
-    <div id="claim-help"><PatientQuestions key={claim.id} claim={claim}/></div>
-  </div>;
+    <div className="patient-grid">
+      <div className="stack">
+        <section className="panel" id="claim-status" aria-labelledby="status-title">
+          <div className="panel-head">
+            <div><h2 id="status-title">{headline}</h2><p className="panel-sub">{claim.next.action}</p></div>
+            <Badge value={statusLabel}/>
+          </div>
+          {claim.reason && <div className="note-block"><strong>{queried ? "What the insurer asked for" : "Note from your insurer"}</strong><p>{claim.reason}</p></div>}
+          {claim.missing.length > 0 ? <>
+            <h3 className="group-title">Waiting for {claim.missing.length === 1 ? "this document" : "these documents"}</h3>
+            <ul className="doc-list">{claim.missing.map((kind) => <li key={kind} className="doc-row doc-uploaded">
+              <span className="doc-icon" aria-hidden="true"><Clock3 size={18}/></span>
+              <div className="doc-text"><strong>{kind}</strong><small>Your hospital will send this to the insurer</small></div>
+              <div className="doc-status"><span className="doc-state-text">With hospital</span></div>
+            </li>)}</ul>
+          </> : !final && <p className="muted">No documents are missing. You don’t need to send anything.</p>}
+        </section>
+        <div id="claim-help"><PatientQuestions key={claim.id} claim={claim}/></div>
+      </div>
+      <aside className="stack patient-side">
+        <section className="panel" id="claim-timeline" aria-labelledby="progress-title">
+          <div className="panel-head"><h2 id="progress-title">Claim progress</h2></div>
+          <ol className="steps diagnostic-steps">{patientSteps.map((step, index) => {
+            const done = index < stage || final;
+            const live = !final && index === stage;
+            return <li key={step.title} aria-current={live ? "step" : undefined}>
+              <span className={"step-dot " + (done ? "step-done" : live ? "step-live" : "")}>{done ? <Check size={14} aria-hidden="true"/> : index + 1}</span>
+              <div><strong>{step.title}</strong><small>{done ? "Complete" : live ? "In progress" : step.detail}</small></div>
+            </li>;
+          })}</ol>
+        </section>
+        <section className="panel" id="claim-costs" aria-labelledby="costs-title">
+          <div className="panel-head"><h2 id="costs-title">{final ? "Final costs" : "Estimated costs"}</h2></div>
+          {payable !== null && <>
+            <div className="cost-bar" aria-hidden="true"><div style={{ width: (claim.declared ? Math.min(100, payable / claim.declared * 100) : 0) + "%" }}/></div>
+            <div className="cost-legend" aria-hidden="true"><span className="cost-covered">Insurance</span><span className="cost-share">You</span></div>
+          </>}
+          <dl className="data-list">
+            <dt>Hospital bill</dt><dd>{rupees(claim.declared)}</dd>
+            <dt>{final ? "Approved by insurance" : "Estimated insurance cover"}</dt><dd>{payable === null ? "Pending review" : rupees(payable)}</dd>
+            <dt>{final ? "Your share" : "Your estimated share"}</dt><dd>{share === null ? "Pending review" : rupees(share)}</dd>
+          </dl>
+        </section>
+      </aside>
+    </div>
+  </>;
 }
