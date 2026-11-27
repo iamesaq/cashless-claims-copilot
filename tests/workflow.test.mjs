@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { analyze, decide, documentPlan, journey, packetSchema, requiredDocuments, respondToQuery, rupees, setCondition } from "../lib/claims.ts";
+import { analyze, attachDocument, decide, documentPlan, journey, packetSchema, removeDocument, requiredDocuments, respondToQuery, rupees, setCondition } from "../lib/claims.ts";
 import { samples } from "../lib/samples.ts";
 import { readBill } from "../lib/csv.ts";
 import { extractPacket } from "../lib/extract.ts";
@@ -209,6 +209,34 @@ test("one badly formatted field does not discard the rest of an extraction", asy
   await assert.rejects(extractPacket(empty, [file], download), /did not return valid JSON/);
   provider.mock.mockImplementation(async () => answer({ unrelated: true }));
   await assert.rejects(extractPacket(empty, [file], download), /no recognizable claim fields/);
+});
+
+test("a wrong upload can be removed and replaced until the claim is submitted", () => {
+  const draft = samples.find((item) => item.id === "CLM-002");
+  const kind = "Signed discharge summary";
+  const attached = attachDocument(draft, kind, "summary.pdf");
+  assert.ok(attached.packet.documents.includes(kind));
+  assert.deepEqual(attached.uploads, [{ name: "summary.pdf", kind }]);
+  assert.equal(analyze(attached.packet).route, "Fast-track ready");
+
+  // Replacing keeps one file per document type.
+  const replaced = attachDocument(attached, kind, "summary-signed.pdf");
+  assert.deepEqual(replaced.uploads, [{ name: "summary-signed.pdf", kind }]);
+
+  // Removing after a pre-check makes that pre-check stale.
+  const checked = { ...replaced, status: "Ready to submit", analysis: analyze(replaced.packet) };
+  const removed = removeDocument(checked, kind);
+  assert.equal(removed.status, "Draft");
+  assert.equal(removed.analysis, undefined);
+  assert.ok(!removed.packet.documents.includes(kind));
+  assert.deepEqual(removed.uploads, []);
+  assert.equal(removed.audit.at(-1).action, "Document removed");
+  assert.equal(analyze(removed.packet).route, "Hospital action required");
+
+  // An open insurer query stays open while documents are corrected.
+  assert.equal(removeDocument({ ...replaced, status: "Queried" }, kind).status, "Queried");
+  assert.throws(() => removeDocument({ ...replaced, status: "Submitted" }, kind), /submitted/);
+  assert.throws(() => attachDocument({ ...draft, status: "Approved" }, kind, "late.pdf"), /submitted/);
 });
 
 test("co-pay is applied once to the admissible amount", () => {

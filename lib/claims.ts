@@ -147,7 +147,8 @@ export function analyze(packet: Packet): Analysis {
     findings.push({ kind: "Policy", title: "Eligibility needs review", detail: "Confirm active cover and cashless network eligibility against the schedule.", evidence: "Policy copy and admission details", confidence: 90 });
   }
   const retail = packet.policyUin === "HDFHLIP20175V011920";
-  if (!retail && packet.policyUin !== "DEMO-ZERO-COPAY") {
+  // "DEMO-ZERO-COPAY" is the older name of the same plan, kept so previously saved claims still match.
+  if (!retail && packet.policyUin !== "ZERO-COPAY-PLAN" && packet.policyUin !== "DEMO-ZERO-COPAY") {
     findings.push({ kind: "Policy", title: "Verify policy wording", detail: "Match the policy version to its schedule before applying coverage rules.", evidence: "Policy copy", confidence: 60 });
   }
   if (retail) {
@@ -189,7 +190,7 @@ export function analyze(packet: Packet): Analysis {
   if (/dengue/i.test(packet.diagnosis) && packet.discharge) {
     const nights = (Date.parse(packet.discharge) - Date.parse(packet.admission)) / 86400000;
     if (nights > 5 && !/DHF|ICU|hypotension/i.test(packet.course ?? "")) {
-      findings.push({ kind: "Documents", title: "Review extended stay", detail: nights + " nights exceeds the synthetic dengue benchmark. Request the clinical course.", evidence: "Demo LOS table · A90", confidence: 80 });
+      findings.push({ kind: "Documents", title: "Review extended stay", detail: nights + " nights exceeds the dengue length-of-stay benchmark. Request the clinical course.", evidence: "Length-of-stay benchmark · A90", confidence: 80 });
     }
   }
   const seen = new Map<string, number>();
@@ -263,6 +264,34 @@ export function setCondition(claim: Claim, key: ConditionKey, value: boolean): C
   if (claim.packet[key] === value) return claim;
   return { ...claim, packet: { ...claim.packet, [key]: value }, status: "Draft", analysis: undefined,
     audit: [...claim.audit, audit("Hospital", "Admission detail updated", conditionQuestions[key].question + " " + (value ? "Yes" : "No"))] };
+}
+
+/** Statuses in which the hospital may still add, replace or remove documents. */
+export const documentEditableStatuses: Claim["status"][] = ["Draft", "Ready to submit", "Hospital action required", "Queried"];
+
+function assertDocumentsEditable(claim: Claim) {
+  if (!documentEditableStatuses.includes(claim.status)) throw new Error("This claim has been submitted. Its documents can no longer be changed.");
+}
+
+/** Any document change makes an earlier pre-check stale, so the claim returns to Draft (an open query stays open). */
+function afterDocumentChange(claim: Claim, documents: DocumentKind[], uploads: Claim["uploads"], action: string, detail: string): Claim {
+  const queried = claim.status === "Queried";
+  return { ...claim, packet: { ...claim.packet, documents }, uploads, status: queried ? "Queried" : "Draft",
+    analysis: queried ? claim.analysis : undefined, audit: [...claim.audit, audit("Hospital", action, detail)] };
+}
+
+/** Attach a document file without AI extraction (used when no hosted extraction is configured). */
+export function attachDocument(claim: Claim, kind: DocumentKind, name: string): Claim {
+  assertDocumentsEditable(claim);
+  return afterDocumentChange(claim, [...new Set([...claim.packet.documents, kind])],
+    [...(claim.uploads ?? []).filter((file) => file.kind !== kind), { name, kind }], "Document attached", kind + " · " + name);
+}
+
+/** Remove a wrongly uploaded document so it can be uploaded again. */
+export function removeDocument(claim: Claim, kind: DocumentKind): Claim {
+  assertDocumentsEditable(claim);
+  return afterDocumentChange(claim, claim.packet.documents.filter((item) => item !== kind),
+    (claim.uploads ?? []).filter((file) => file.kind !== kind), "Document removed", kind);
 }
 
 export function respondToQuery(claim: Claim, response: string): Claim {

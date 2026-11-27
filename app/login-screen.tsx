@@ -23,7 +23,7 @@ export default function LoginScreen({ onSignIn, ready = true, busy = false, erro
           <span className={styles.logo}><ShieldCheck size={23} aria-hidden="true"/></span>
           <div><strong>Cashless Claims Copilot</strong><small>Clinical &amp; TPA Operations</small></div>
         </div>
-        <span className={styles.access}><LockKeyhole size={14} aria-hidden="true"/>{demo ? "Demo workspace" : "Account access"}</span>
+        <span className={styles.access}><LockKeyhole size={14} aria-hidden="true"/>Account access</span>
       </div>
     </header>
 
@@ -43,7 +43,10 @@ export default function LoginScreen({ onSignIn, ready = true, busy = false, erro
           <h1 id="sign-in-title">Sign in to Claims Copilot</h1>
           <p className={styles.intro}>Coordinate cashless pre-authorizations, discharge clearances, and claim reviews across your care network.</p>
         </div>
-        <form className={styles.form} onSubmit={(event) => {
+        {demo ? <div className={styles.form}>
+          {/* Without account storage configured there is nothing to sign in to, so go straight to the workspace. */}
+          <Link className={styles.continue} href="/">Continue to Workspace</Link>
+        </div> : <form className={styles.form} onSubmit={(event) => {
           event.preventDefault();
           if (!onSignIn || busy || !ready) return;
           const credentials = new FormData(event.currentTarget);
@@ -52,30 +55,27 @@ export default function LoginScreen({ onSignIn, ready = true, busy = false, erro
           <label htmlFor="login-email">Work email</label>
           <div className={styles.field}>
             <AtSign size={18} aria-hidden="true"/>
-            <input id="login-email" name="email" type="email" autoComplete="username" placeholder="coordinator@hospital.in" disabled={demo || busy} required/>
+            <input id="login-email" name="email" type="email" autoComplete="username" placeholder="coordinator@hospital.in" disabled={busy} required/>
           </div>
           <label htmlFor="login-password">Password</label>
           <div className={styles.field}>
             <LockKeyhole size={18} aria-hidden="true"/>
-            <input id="login-password" name="password" type={visible ? "text" : "password"} autoComplete="current-password" placeholder="Enter your password" disabled={demo || busy} required/>
-            {!demo && <button type="button" aria-label={visible ? "Hide password" : "Show password"} aria-controls="login-password"
-              disabled={busy} onClick={() => setVisible(!visible)}>{visible ? <EyeOff size={18}/> : <Eye size={18}/>}</button>}
+            <input id="login-password" name="password" type={visible ? "text" : "password"} autoComplete="current-password" placeholder="Enter your password" disabled={busy} required/>
+            <button type="button" aria-label={visible ? "Hide password" : "Show password"} aria-controls="login-password"
+              disabled={busy} onClick={() => setVisible(!visible)}>{visible ? <EyeOff size={18}/> : <Eye size={18}/>}</button>
           </div>
           {error && <p className={styles.error} role="alert">{error}</p>}
-          {demo ? <>
-            <p className={styles.demoNote}>This local demo uses synthetic claims and opens without an account.</p>
-            <Link className={styles.continue} href="/">Open demo workspace</Link>
-          </> : <button className={styles.continue} disabled={!ready || busy} type="submit">
+          <button className={styles.continue} disabled={!ready || busy} type="submit">
             {busy ? "Signing in…" : "Continue to Workspace"}
-          </button>}
-        </form>
+          </button>
+        </form>}
       </section>
     </main>
 
     <footer className={styles.footer}>
       <div className={styles.bar}>
         <span><i aria-hidden="true"/>Cashless Claims Copilot</span>
-        <span>{demo ? "Synthetic claims only" : "Hospital · Reviewer · Patient"}</span>
+        <span>Hospital · Reviewer · Patient</span>
       </div>
     </footer>
   </div>;

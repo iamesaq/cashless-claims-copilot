@@ -1,9 +1,9 @@
 import { mandatoryKinds as documentKinds, type Claim, type Packet } from "./claims.ts";
 
 const base: Packet = {
-  policyUin: "DEMO-ZERO-COPAY", type: "DISCHARGE", preAuthApproved: true, documents: [...documentKinds], admission: "2026-11-12", discharge: "2026-11-14",
+  policyUin: "ZERO-COPAY-PLAN", type: "DISCHARGE", preAuthApproved: true, documents: [...documentKinds], admission: "2026-11-12", discharge: "2026-11-14",
   policyStart: "2026-01-01", policyEnd: "2026-12-31", network: true, accidental: false, priorCoverage: false,
-  patient: "Anika Rao", hospital: "Sample City Hospital", policyNumber: "DEMO-101", age: 42,
+  patient: "Anika Rao", hospital: "Sample City Hospital", policyNumber: "SCH-2026-0101", age: 42,
   diagnosis: "Laparoscopic appendectomy", declared: 4800000, sumInsured: 50000000,
   roomDaily: 400000, lines: [{ name: "Appendectomy package", date: "2026-11-12", amount: 4800000 }]
 };
@@ -30,9 +30,9 @@ export const samples = [
     { name: "Attendant charges", date: "2026-11-12", amount: 820000 }
   ] }),
   sample("CLM-007", "Cataract waiting period", { policyUin: "HDFHLIP20175V011920", type: "PRE_AUTH", diagnosis: "Cataract", policyStart: "2025-09-12" }),
-  sample("CLM-008", "Dengue stay above demo benchmark", { diagnosis: "Dengue fever", discharge: "2026-11-19" }),
+  sample("CLM-008", "Dengue stay above benchmark", { diagnosis: "Dengue fever", discharge: "2026-11-19" }),
   sample("CLM-009", "Extended dengue stay with documented complication", { diagnosis: "Dengue fever", discharge: "2026-11-19", course: "DHF with ICU monitoring for hypotension" }),
-  sample("CLM-010", "Transcribed admission advice", { type: "PRE_AUTH", sources: [{ field: "diagnosis", document: "Synthetic admission advice (checked transcript)", page: 1 }] }),
+  sample("CLM-010", "Transcribed admission advice", { type: "PRE_AUTH", sources: [{ field: "diagnosis", document: "Admission advice (checked transcript)", page: 1 }] }),
   sample("CLM-012", "ICU billing discrepancy", { course: "Managed in general ward only", lines: [
     { name: "ICU bed", date: "2026-11-12", amount: 2400000 }, { name: "Treatment", date: "2026-11-12", amount: 2400000 }
   ] }),

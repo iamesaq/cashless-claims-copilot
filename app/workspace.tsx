@@ -1,9 +1,9 @@
 "use client";
 
 import { Fragment, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
-import { ArrowUpRight, Check, CircleAlert, CircleCheck, CircleDashed, ClipboardCheck, ClipboardList, Clock3, FileText, HeartPulse, Hospital, Inbox, ListChecks, MessageSquare, Minus, ShieldCheck, Upload, Wallet } from "lucide-react";
+import { ArrowUpRight, Check, CircleAlert, CircleCheck, CircleDashed, ClipboardCheck, ClipboardList, Clock3, FileText, HeartPulse, Hospital, Inbox, ListChecks, LogOut, MessageSquare, Minus, ShieldCheck, Trash2, Upload, Wallet } from "lucide-react";
 import { createClient } from "@supabase/supabase-js";
-import { analyze, audit, conditionQuestions, decide, decisions, documentPlan, editableStatuses, journey, packetSchema, policyUrl, respondToQuery, rupees, setCondition, stages, type Claim, type ConditionKey, type Decision, type DocumentKind, type DocumentRequirement } from "@/lib/claims";
+import { analyze, attachDocument, audit, conditionQuestions, decide, decisions, documentEditableStatuses, documentPlan, editableStatuses, journey, removeDocument, packetSchema, policyUrl, respondToQuery, rupees, setCondition, stages, type Claim, type ConditionKey, type Decision, type DocumentKind, type DocumentRequirement } from "@/lib/claims";
 import { samples } from "@/lib/samples";
 import { readBill } from "@/lib/csv";
 import { patientView, type PatientClaim } from "@/lib/patient";
@@ -139,7 +139,8 @@ export default function Workspace({ hosted }: { hosted: boolean }) {
   const packetInput = useRef<HTMLInputElement>(null);
   const kindRef = useRef<DocumentKind | null>(null);
   const canPrecheck = selected && ["Draft", "Ready to submit", "Hospital action required"].includes(selected.status);
-  const canUpload = hosted && !busy && (!selected || ["Draft", "Ready to submit", "Hospital action required", "Queried"].includes(selected.status));
+  // Hosted: a first upload can start a new claim. Locally, files attach to the selected claim.
+  const canUpload = !busy && (selected ? documentEditableStatuses.includes(selected.status) : hosted);
   // One primary action that follows the claim: run the pre-check, then submit.
   const claimReady = selected?.status === "Ready to submit";
   const missingCount = required.length - attached;
@@ -235,8 +236,13 @@ export default function Workspace({ hosted }: { hosted: boolean }) {
         if (!packet) throw new Error("Load a sample or upload a claim JSON before adding a bill CSV.");
         packet = packetSchema.parse({ ...packet, lines: readBill(await file.text()), documents: Array.from(new Set([...packet.documents, "Itemized bill"])) });
       } else {
-        if (!client) throw new Error("PDF and image extraction is available when Supabase and Gemini are configured. Try a sample or structured JSON here.");
         if (!kind) throw new Error("Use the Upload button on a document row so the app knows which document this is.");
+        if (!client) {
+          // No hosted storage or extraction: attach the file to the claim as provided.
+          if (!selected) throw new Error("Choose a claim or import a claim packet before attaching documents.");
+          save(attachDocument(selected, kind, file.name));
+          return;
+        }
         const ticket = await request<{ path: string; token: string }>(access, { action: "upload", name: file.name });
         const { error: failure } = await client.storage.from("claim-documents").uploadToSignedUrl(ticket.path, ticket.token, file);
         if (failure) throw new Error(failure.message);
@@ -262,6 +268,19 @@ export default function Workspace({ hosted }: { hosted: boolean }) {
   function uploadFor(kind: DocumentKind) {
     kindRef.current = kind;
     docInput.current?.click();
+  }
+
+  function removeDoc(kind: DocumentKind) {
+    if (!selected) return;
+    const item = selected;
+    void run("Removing " + kind.toLowerCase(), async () => save(hosted
+      ? await request<Claim>(access, { action: "remove", id: item.id, kind })
+      : removeDocument(item, kind)));
+  }
+
+  function signOut() {
+    setClaims([]); setPatients([]); setId(""); setDecision(null); setShowAudit(false);
+    void client?.auth.signOut();
   }
 
   function dropOn(kind: DocumentKind, files: FileList) {
@@ -312,13 +331,10 @@ export default function Workspace({ hosted }: { hosted: boolean }) {
   return <>
     <header className="app-header">
       <div className="topbar">
-        <div className="brand"><ShieldCheck size={20} aria-hidden="true"/><span>Cashless Claims Copilot</span><span className="demo-mark" title="Use synthetic data only">Demo mode</span></div>
-        {!hosted && <nav className="role-nav" aria-label="Demo perspectives">{roles.map((item) =>
+        <div className="brand"><ShieldCheck size={20} aria-hidden="true"/><span>Cashless Claims Copilot</span></div>
+        {!hosted && <nav className="role-nav" aria-label="Switch role">{roles.map((item) =>
           <button className={role === item ? "nav-active" : ""} key={item} onClick={() => chooseRole(item)} aria-current={role === item ? "page" : undefined}>{item}</button>)}</nav>}
-        <div className="header-tools">
-          {hosted && access && <button className="quiet" onClick={() => { setClaims([]); setPatients([]); setId(""); setDecision(null); setShowAudit(false); void client?.auth.signOut(); }}>Sign out</button>}
-          {hosted && <span className="who">{role}</span>}
-        </div>
+        <span className="topbar-spacer" aria-hidden="true"/>
       </div>
     </header>
     {hosted && !roleLoaded ? <main className="page" aria-live="polite">{error || "Loading assigned claims…"}</main> : <div className="app-frame">
@@ -335,6 +351,12 @@ export default function Workspace({ hosted }: { hosted: boolean }) {
         <a href={policyUrl} target="_blank" rel="noreferrer"><ShieldCheck size={19} aria-hidden="true"/> Policy wording</a>
         {claim && <button onClick={() => setShowAudit(true)}><Wallet size={19} aria-hidden="true"/> Settlements &amp; Audit</button>}
       </nav>}
+      <div className="sidebar-foot">
+        <span className="who">{role}</span>
+        {hosted
+          ? <button className="side-signout" onClick={signOut}><LogOut size={18} aria-hidden="true"/> Sign out</button>
+          : <a className="side-signout" href="/login"><LogOut size={18} aria-hidden="true"/> Sign out</a>}
+      </div>
     </aside>
     <main className={role === roles[2] ? "page patient-page" : "page"}>
       <div className={role === roles[0] ? "sr-only" : "page-title"}>
@@ -379,7 +401,7 @@ export default function Workspace({ hosted }: { hosted: boolean }) {
             <DocumentChecklist plan={plan} stage={currentType} claim={selected} documents={documents}
               attached={attached} total={required.length} hosted={hosted}
               canEdit={canEditConditions} canUpload={canUpload}
-              onAnswer={answerCondition} onPick={uploadFor} onDropFiles={dropOn}
+              onAnswer={answerCondition} onPick={uploadFor} onDropFiles={dropOn} onRemove={removeDoc}
               onImport={() => packetInput.current?.click()}
               exportHref={selected && !hosted ? "data:application/json;charset=utf-8," + encodeURIComponent(JSON.stringify(selected.packet, null, 2)) : undefined}
               exportName={selected ? selected.id + ".json" : undefined}/>
@@ -511,7 +533,7 @@ type ChecklistProps = {
   attached: number; total: number; hosted: boolean; canEdit: boolean; canUpload: boolean;
   onAnswer: (claim: Claim, key: ConditionKey, value: boolean) => void;
   onPick: (kind: DocumentKind) => void; onDropFiles: (kind: DocumentKind, files: FileList) => void;
-  onImport: () => void; exportHref?: string; exportName?: string;
+  onRemove: (kind: DocumentKind) => void; onImport: () => void; exportHref?: string; exportName?: string;
 };
 
 function DocumentChecklist(props: ChecklistProps) {
@@ -519,7 +541,7 @@ function DocumentChecklist(props: ChecklistProps) {
   const group = (level: DocumentRequirement["level"]) => plan.filter((item) => item.level === level);
   const questions = (Object.keys(conditionQuestions) as ConditionKey[]).filter((key) => conditionQuestions[key].stage === stage);
   const row = (item: DocumentRequirement) => <DocRow key={item.kind} item={item} claim={claim} known={documents.has(item.kind)}
-    canUpload={props.canUpload} onPick={props.onPick} onDropFiles={props.onDropFiles}/>;
+    canUpload={props.canUpload} onPick={props.onPick} onDropFiles={props.onDropFiles} onRemove={props.onRemove}/>;
   const conditional = group("conditional"), onFile = group("on-file"), later = group("later");
   return <div className="docs">
     <div className="docs-toolbar">
@@ -531,9 +553,8 @@ function DocumentChecklist(props: ChecklistProps) {
         {props.exportHref && <a className="source-link" href={props.exportHref} download={props.exportName}>Export JSON</a>}
       </div>
     </div>
-    <p className="docs-help">{props.hosted
-      ? "Drop a PDF, JPG or PNG on a document row, or use its Upload button. 20 MB max."
-      : "Demo mode reads documents from a claim packet. Import a JSON packet or load a sample to fill this list."}</p>
+    <p className="docs-help">Upload a PDF, JPG or PNG for each document, or drop the file on its row. 20 MB max.
+      {props.canUpload && " Wrong file? Remove it and upload again before you submit."}</p>
     {claim && questions.length > 0 && <fieldset className="conditions" disabled={!props.canEdit}>
       <legend>About this admission</legend>
       <div className="condition-grid">{questions.map((key) => <div className="condition" key={key}>
@@ -556,9 +577,9 @@ function DocumentChecklist(props: ChecklistProps) {
 
 const docStateLabel = { attached: "Attached", uploaded: "Uploaded", missing: "Missing", optional: "If needed", "on-file": "On file", later: "Later" } as const;
 
-function DocRow({ item, claim, known, canUpload, onPick, onDropFiles }: {
+function DocRow({ item, claim, known, canUpload, onPick, onDropFiles, onRemove }: {
   item: DocumentRequirement; claim?: Claim; known: boolean; canUpload: boolean;
-  onPick: (kind: DocumentKind) => void; onDropFiles: (kind: DocumentKind, files: FileList) => void;
+  onPick: (kind: DocumentKind) => void; onDropFiles: (kind: DocumentKind, files: FileList) => void; onRemove: (kind: DocumentKind) => void;
 }) {
   const [over, setOver] = useState(false);
   const file = claim?.uploads?.find((entry) => entry.kind === item.kind);
@@ -575,10 +596,18 @@ function DocRow({ item, claim, known, canUpload, onPick, onDropFiles }: {
     <span className="doc-icon" aria-hidden="true"><Icon size={18}/></span>
     <div className="doc-text"><strong>{item.kind}</strong><small>{detail}</small></div>
     <div className="doc-status">
-      <span className="doc-state-text">{docStateLabel[state]}</span>
-      {accepts && <button type="button" className={"doc-upload " + (state === "missing" ? "secondary" : "quiet")} onClick={() => onPick(item.kind)}
-        aria-label={(state === "missing" || state === "optional" ? "Upload " : "Replace ") + item.kind}>
-        <Upload size={14} aria-hidden="true"/>{state === "missing" || state === "optional" ? "Upload" : "Replace"}</button>}
+      {state === "missing" && accepts
+        // A missing required document gets the upload action itself in place of the word "Missing".
+        ? <button type="button" className="secondary doc-upload doc-upload-needed" onClick={() => onPick(item.kind)} aria-label={"Upload " + item.kind + " (missing)"}>
+            <Upload size={14} aria-hidden="true"/>Upload</button>
+        : <>
+          <span className="doc-state-text">{docStateLabel[state]}</span>
+          {file && accepts && <button type="button" className="quiet doc-upload doc-remove" onClick={() => onRemove(item.kind)} aria-label={"Remove " + file.name}>
+            <Trash2 size={14} aria-hidden="true"/>Remove</button>}
+          {accepts && <button type="button" className="quiet doc-upload" onClick={() => onPick(item.kind)}
+            aria-label={(state === "optional" ? "Upload " : "Replace ") + item.kind}>
+            <Upload size={14} aria-hidden="true"/>{state === "optional" ? "Upload" : "Replace"}</button>}
+        </>}
     </div>
   </li>;
 }

@@ -14,9 +14,9 @@ export default function ClaimsEntry({ demoLogin = false }: { demoLogin?: boolean
   if (settings.some(Boolean) && !settings.every(Boolean)) {
     const missing = Object.entries(named).filter(([, value]) => !value).map(([key]) => key);
     return <main className="sign-in"><section className="panel"><h1>Hosted setup incomplete</h1>
-      <p>Configure the Supabase connection and the assigned demo reviewer and patient accounts, then rebuild the application.</p>
+      <p>Configure the Supabase connection and the assigned reviewer and patient accounts, then rebuild the application.</p>
       <p>Missing: <code>{missing.join(", ")}</code></p>
-      <p className="muted">To run the browser-only demo instead, remove all five of these variables and redeploy.</p></section></main>;
+      <p className="muted">To run without accounts instead, remove all five of these variables and redeploy.</p></section></main>;
   }
   const hosted = settings.every(Boolean);
   if (!hosted && demoLogin) return <LoginScreen />;

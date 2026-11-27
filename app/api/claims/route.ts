@@ -1,6 +1,6 @@
 import { createClient } from "@supabase/supabase-js";
 import { z } from "zod";
-import { analyze, audit, conditionQuestions, decide, decisions, documentKinds, packetSchema, setCondition, type Claim, type ConditionKey, type Packet } from "@/lib/claims";
+import { analyze, audit, conditionQuestions, decide, decisions, documentKinds, packetSchema, removeDocument, setCondition, type Claim, type ConditionKey, type Packet } from "@/lib/claims";
 import { extractPacket, type Attachment } from "@/lib/extract";
 import { samples } from "@/lib/samples";
 import { respondToQuery } from "@/lib/claims";
@@ -21,6 +21,7 @@ const actionSchema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("upload"), name: name.regex(fileExtension) }),
   z.object({ action: z.literal("register"), id: claimId.optional(), path: z.string().max(160), name: name.regex(fileExtension), kind: z.enum(documentKinds), type: z.enum(["PRE_AUTH", "DISCHARGE"]) }),
   z.object({ action: z.literal("packet"), id: claimId.optional(), packet: packetSchema, title: name }),
+  z.object({ action: z.literal("remove"), id: claimId, kind: z.enum(documentKinds) }),
   z.object({ action: z.literal("condition"), id: claimId, key: z.enum(Object.keys(conditionQuestions) as [ConditionKey, ...ConditionKey[]]), value: z.boolean() }),
   z.object({ action: z.literal("analyze"), id: claimId }),
   z.object({ action: z.literal("submit"), id: claimId }),
@@ -103,7 +104,7 @@ async function addClaim(db: Store, userId: string, claim: Claim, files: Attachme
     id: claim.id, hospital_user: userId, reviewer_user: process.env.DEMO_REVIEWER_USER_ID || null,
     patient_user: process.env.DEMO_PATIENT_USER_ID || null, payload: claim, files, pending_extraction: files.length > 0
   });
-  if (error) fail("Could not create the claim. Check the demo account configuration and retry.", 409);
+  if (error) fail("Could not create the claim. Check the account configuration and retry.", 409);
   return claim;
 }
 
@@ -179,6 +180,18 @@ export async function POST(request: Request) {
     }
     if (!row) fail("Claim not found.", 404);
     const claim = row.payload;
+    if (action.action === "remove") {
+      const file = row.files.find((item) => item.kind === action.kind);
+      if (!file) fail("That document has no uploaded file to remove.", 404);
+      let next: Claim;
+      try { next = removeDocument(claim, action.kind); }
+      catch (failure) { fail(failure instanceof Error ? failure.message : "This claim can no longer be changed.", 409); }
+      const files = row.files.filter((item) => item.kind !== action.kind);
+      // Remaining files are read again on the next pre-check, so the claim reflects only current documents.
+      const saved = await commit(db, row, user.id, next, files, files.length > 0);
+      await bucket.remove([file.path]).catch(() => undefined);
+      return json(saved);
+    }
     if (action.action === "condition") {
       let next: Claim;
       try { next = setCondition(claim, action.key, action.value); }
