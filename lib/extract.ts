@@ -34,7 +34,7 @@ export async function extractPacket(
 ): Promise<Packet> {
   const key = process.env.GEMINI_API_KEY;
   if (!key) throw new Error("Gemini extraction is unavailable. Ask the demo owner to configure the key or use a sample packet.");
-  const model = process.env.GEMINI_MODEL || "gemini-3.1-flash-lite";
+  const model = process.env.GEMINI_MODEL || "gemini-3.8-flash";
   const signal = AbortSignal.timeout(65_000);
   const headers = { "x-goog-api-key": key, "Content-Type": "application/json" };
   const remoteFiles: string[] = [];
@@ -87,15 +87,18 @@ export async function extractPacket(
       if (file.state === "FAILED") throw new Error("Gemini could not read the document.");
       parts.push({ fileData: { mimeType, fileUri: file.uri } });
     }
-    const response = await fetch(provider + "/v1beta/models/" + encodeURIComponent(model) + ":generateContent", {
+    // Extraction needs no deliberation, and long reasoning can exceed the time limit. Ask for minimal
+    // thinking where the model family supports it, and retry without it if the provider rejects the setting.
+    const thinking = /^gemini-2\.5-flash/.test(model) ? { thinkingBudget: 0 } : /^gemini-[3-9]/.test(model) ? { thinkingLevel: "minimal" } : undefined;
+    const generate = (thinkingConfig?: object) => fetch(provider + "/v1beta/models/" + encodeURIComponent(model) + ":generateContent", {
       method: "POST", headers, signal,
       body: JSON.stringify({ contents: [{ parts }], generationConfig: {
         responseMimeType: "application/json", responseJsonSchema: responseSchema, maxOutputTokens: 8192,
-        // Extraction needs no deliberation. Gemini 2.5 Flash models accept a zero thinking budget,
-        // which avoids long reasoning delays. Other models keep their defaults.
-        ...(/^gemini-2\.5-flash(-lite)?(-\d+)?$/.test(model) ? { thinkingConfig: { thinkingBudget: 0 } } : {})
+        ...(thinkingConfig ? { thinkingConfig } : {})
       } })
     });
+    let response = await generate(thinking);
+    if (response.status === 400 && thinking) response = await generate();
     if (response.status === 429) throw new Error("Gemini’s quota is temporarily exhausted. Retry later or use a sample claim.");
     if (!response.ok) {
       const reason = await response.json().then((body: { error?: { message?: string } }) => body.error?.message?.slice(0, 200)).catch(() => undefined);
