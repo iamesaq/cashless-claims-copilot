@@ -1,8 +1,9 @@
 import { z } from "zod";
+import { findStayGuideline, stayNights } from "./guidelines.ts";
 
 export const mandatoryKinds = ["Policy copy", "Signed pre-auth form", "Admission advice",
   "Investigation reports", "Photo ID", "Signed discharge summary", "Itemized bill", "Payment receipts"] as const;
-export const documentKinds = [...mandatoryKinds, "Pharmacy invoice", "Implant invoice"] as const;
+export const documentKinds = [...mandatoryKinds, "Pharmacy invoice", "Implant invoice", "Prescription"] as const;
 export const stages = ["Extract documents", "Check completeness", "Check policy", "Audit bill"];
 const date = z.iso.date();
 const money = z.number().int().min(0).max(100_000_000_00);
@@ -41,12 +42,15 @@ export const packetFields = z.object({
   billAdmission: date.optional(),
   billDischarge: date.optional(),
   lines: z.array(z.object({ name: z.string().min(1).max(200), date, amount: money, benchmark: money.optional() })).max(500),
+  medicines: z.array(z.string().min(1).max(200)).max(60).optional(),
   sources: z.array(z.object({ field: z.string(), document: z.string(), page: z.number().int().positive() })).optional()
 });
 export const packetSchema = packetFields.refine((packet) => !packet.discharge || packet.discharge >= packet.admission, { message: "Discharge precedes admission" });
 
 export type Packet = z.infer<typeof packetSchema>;
-export type Finding = { kind: "Documents" | "Policy" | "Billing"; title: string; detail: string; evidence?: string; clause?: string; quote?: string; page?: number; confidence: number; proposed?: number };
+export const findingKinds = ["Policy", "Clinical", "Billing", "Documents"] as const;
+/** clause/quote/page cite the policy wording; reference names a clinical guideline source. */
+export type Finding = { kind: typeof findingKinds[number]; title: string; detail: string; evidence?: string; clause?: string; quote?: string; page?: number; reference?: string; confidence: number; proposed?: number };
 export type Route = "Hospital action required" | "Fast-track ready" | "Needs review";
 export type Analysis = { route: Route; findings: Finding[]; confidence: number; estimate: number | null };
 export const decisions = ["Approve", "Partial approve", "Raise query", "Reject"] as const;
@@ -92,6 +96,7 @@ export function documentPlan(packet: PlanInput): DocumentRequirement[] {
     if (packet.emergency) add("Investigation reports", "conditional", "Emergency admission · reports can follow within 24 hours");
     else add("Investigation reports", "required", "Reports supporting the diagnosis");
     policyCopy();
+    add("Prescription", "conditional", "Optional · printed or handwritten; scans and phone photos are fine");
     add("Signed discharge summary", "later", "Due at final discharge");
     add("Itemized bill", "later", "Due at final discharge");
     return plan;
@@ -108,19 +113,52 @@ export function documentPlan(packet: PlanInput): DocumentRequirement[] {
     packet.patientPaid ? "Receipts for deposits or non-payable items the patient paid" : "Only if the patient paid the hospital directly");
   add("Implant invoice", packet.implantUsed ? "required" : "conditional", packet.implantUsed ? "Invoice with implant sticker" : "Only if an implant was used");
   add("Pharmacy invoice", packet.pharmacyInvoiced ? "required" : "conditional", packet.pharmacyInvoiced ? "Pharmacy bill not included in the itemized bill" : "Only if pharmacy was billed separately");
+  add("Prescription", "conditional", "Optional · printed or handwritten; scans and phone photos are fine");
   return plan;
+}
+
+const normalize = (value: string) => value.toLowerCase().trim().replace(/\s+/g, " ");
+
+/**
+ * Items the retail policy lists as not payable (IRDAI standard list, Annexure A · List I).
+ * More specific patterns come first so each bill line matches at most one item.
+ */
+const nonPayableItems: [RegExp, string][] = [
+  [/baby food/i, "BABY FOOD"], [/beauty service/i, "BEAUTY SERVICES"], [/(carry|plastic) bags?/i, "CARRY BAGS"],
+  [/e-?mail|internet/i, "EMAIL / INTERNET CHARGES"], [/laundry/i, "LAUNDRY CHARGES"], [/mineral water/i, "MINERAL WATER"],
+  [/sanitary pad/i, "SANITARY PAD"], [/telephone|phone charge/i, "TELEPHONE CHARGES"], [/guest service/i, "GUEST SERVICES"],
+  [/diaper/i, "DIAPER OF ANY TYPE"], [/television|\btv\b/i, "TELEVISION CHARGES"], [/surcharge/i, "SURCHARGES"],
+  [/extra diet|visitor food|attendant food/i, "EXTRA DIET OF PATIENT"], [/birth certificate/i, "BIRTH CERTIFICATE"],
+  [/certificate/i, "CERTIFICATE CHARGES"], [/courier/i, "COURIER CHARGES"], [/conveyance/i, "CONVEYANCE CHARGES"],
+  [/medical records?/i, "MEDICAL RECORDS"], [/photocop|xerox/i, "PHOTOCOPIES CHARGES"], [/mortuary/i, "MORTUARY CHARGES"],
+  [/walking aid|walker|crutch/i, "WALKING AIDS CHARGES"], [/thermometer/i, "THERMOMETER"], [/cervical collar/i, "CERVICAL COLLAR"],
+  [/knee brace/i, "KNEE BRACES"], [/lumbo ?sacral belt/i, "LUMBO SACRAL BELT"], [/air bed|water bed|nimbus bed/i, "NIMBUS BED OR WATER OR AIR BED CHARGES"],
+  [/abdominal binder/i, "ABDOMINAL BINDER"], [/private nurse|special nursing/i, "PRIVATE NURSES CHARGES"], [/sugar[- ]free/i, "SUGAR FREE TABLETS"],
+  [/cream|powder|lotion|toiletr/i, "CREAMS POWDERS LOTIONS"], [/ecg electrode/i, "ECG ELECTRODES"], [/nebuli[sz](ation|er) kit/i, "NEBULISATION KIT"],
+  [/kidney tray/i, "KIDNEY TRAY"], [/oxygen mask/i, "OXYGEN MASK"], [/\bmasks?\b/i, "MASK"], [/\bgloves?\b/i, "GLOVES"],
+  [/urine jug|urometer/i, "UROMETER, URINE JUG"], [/troll(e)?y cover/i, "TROLLY COVER"]
+];
+
+/** A summary of another claim, enough to spot a repeat submission. */
+export type ClaimSummary = { id: string; status?: Claim["status"]; packet: Pick<Packet, "patient" | "admission" | "type" | "hospital"> };
+
+/** Same patient, admission date, hospital and stage as another live claim suggests a repeat submission. */
+export function duplicateClaims(packet: Pick<Packet, "patient" | "admission" | "type" | "hospital">, others: ClaimSummary[]) {
+  if (!packet.patient.trim()) return [];
+  const key = (item: ClaimSummary["packet"]) => [normalize(item.patient), item.admission, item.type, normalize(item.hospital ?? "")].join("|");
+  return others.filter((other) => other.status !== "Rejected" && other.packet?.patient && key(other.packet) === key(packet)).map((other) => other.id);
 }
 
 export function requiredDocuments(packet: PlanInput) {
   return documentPlan(packet).filter((item) => item.level === "required").map((item) => item.kind);
 }
 
-export function analyze(packet: Packet): Analysis {
+/** `others` are the hospital's other claims, used to spot duplicate submissions. */
+export function analyze(packet: Packet, others: ClaimSummary[] = []): Analysis {
   const findings: Finding[] = [];
   requiredDocuments(packet).filter((doc) => !packet.documents.includes(doc)).forEach((doc) => findings.push({
     kind: "Documents", title: doc + " missing", detail: "Upload the required document and run the pre-check again.", confidence: 100
   }));
-  const normalize = (value: string) => value.toLowerCase().trim().replace(/\s+/g, " ");
   if ((packet.billPatient && normalize(packet.billPatient) !== normalize(packet.patient)) ||
       (packet.billAge !== undefined && packet.age !== undefined && packet.billAge !== packet.age) ||
       (packet.billAdmission && packet.billAdmission !== packet.admission) ||
@@ -132,6 +170,11 @@ export function analyze(packet: Packet): Analysis {
   if (packet.type === "PRE_AUTH" && packet.emergency && !packet.documents.includes("Investigation reports")) findings.push({
     kind: "Documents", title: "Investigation reports to follow", detail: "Emergency admission. The hospital will send reports within 24 hours; consider an interim approval.", confidence: 90
   });
+
+  const duplicates = duplicateClaims(packet, others);
+  if (duplicates.length) findings.push({ kind: "Billing", title: "Possible duplicate claim",
+    detail: "Same patient, admission date, hospital and stage as " + duplicates.join(", ") + ". Confirm this is not a repeat submission.",
+    evidence: "Claim register", confidence: 90 });
 
   if (packet.extractionConfidence !== undefined && packet.extractionConfidence < 0.85) {
     findings.push({ kind: "Documents", title: "Low extraction confidence", detail: "Compare extracted fields against the uploaded document pages.",
@@ -187,16 +230,30 @@ export function analyze(packet: Packet): Analysis {
     findings.push({ kind: "Documents", title: "Discharge date missing", detail: "Supply the final discharge date and rerun the pre-check.", confidence: 100 });
     return { findings, route: "Hospital action required", confidence: 100, estimate: null };
   }
-  if (/dengue/i.test(packet.diagnosis) && packet.discharge) {
-    const nights = (Date.parse(packet.discharge) - Date.parse(packet.admission)) / 86400000;
-    if (nights > 5 && !/DHF|ICU|hypotension/i.test(packet.course ?? "")) {
-      findings.push({ kind: "Documents", title: "Review extended stay", detail: nights + " nights exceeds the dengue length-of-stay benchmark. Request the clinical course.", evidence: "Length-of-stay benchmark · A90", confidence: 80 });
+  // Length of stay against the reference guideline table; a documented complication justifies a longer stay.
+  const guideline = packet.discharge ? findStayGuideline(packet.diagnosis, packet.procedure, packet.icd10) : undefined;
+  if (guideline && packet.discharge) {
+    const nights = stayNights(packet.admission, packet.discharge);
+    if (nights > guideline.reviewAbove && !guideline.exceptions.test(packet.course ?? "")) {
+      const [low, high] = guideline.typical;
+      findings.push({ kind: "Clinical", title: "Review extended stay",
+        detail: nights + " night" + (nights === 1 ? "" : "s") + " for " + guideline.condition.toLowerCase() + ". " +
+          (guideline.dayCare ? "This is usually a day-care procedure." : "Uncomplicated stays are usually " + low + "–" + high + " nights.") +
+          " Request the clinical course or a note documenting complications.",
+        evidence: "Length-of-stay table · " + guideline.condition + " (" + guideline.icd10.join(", ") + ")",
+        reference: "Reference stay " + low + "–" + high + " nights; review above " + guideline.reviewAbove + ". Validate against the insurer's clinical guideline.",
+        confidence: 80 });
     }
   }
   const seen = new Map<string, number>();
   packet.lines.forEach((line, index) => {
     const evidence = "Bill line " + (index + 1);
     if (retail && normalize(line.name) === "attendant charges") findings.push({ kind: "Billing", title: "Listed non-payable charge", detail: line.name, evidence, clause: "Annexure A · List I, item 24", quote: "ATTENDANT CHARGES", page: 22, proposed: line.amount, confidence: 100 });
+    else if (retail) {
+      const item = nonPayableItems.find(([pattern]) => pattern.test(line.name));
+      if (item) findings.push({ kind: "Billing", title: "Listed non-payable charge", detail: line.name + " · listed as “" + item[1] + "”", evidence,
+        clause: "Annexure A · List I", quote: item[1], page: 22, proposed: line.amount, confidence: 90 });
+    }
     if (line.benchmark && line.amount * 10 > line.benchmark * 18) findings.push({ kind: "Billing", title: "Above benchmark tariff", detail: "This line exceeds 1.8 times the supplied comparable tariff.", evidence, confidence: 85 });
     if (/ICU/i.test(line.name) && /general ward only/i.test(packet.course ?? "")) findings.push({ kind: "Billing", title: "ICU charge conflicts with clinical course", detail: packet.course!, evidence, proposed: line.amount, confidence: 95 });
     const key = [normalize(line.name), line.date, line.amount].join("|");

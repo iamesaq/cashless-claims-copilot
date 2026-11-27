@@ -4,7 +4,7 @@ import { analyze, audit, conditionQuestions, decide, decisions, documentKinds, p
 import { extractPacket, type Attachment } from "@/lib/extract";
 import { samples } from "@/lib/samples";
 import { respondToQuery } from "@/lib/claims";
-import { patientView } from "@/lib/patient";
+import { patientView, visibleToPatient } from "@/lib/patient";
 
 export const maxDuration = 120;
 const labels = { hospital: "Hospital Desk", reviewer: "Reviewer Workbench", patient: "Patient Portal" } as const;
@@ -84,12 +84,11 @@ export async function GET(request: Request) {
     }
     let query = db.from("claim_records").select("payload").eq(roleColumn[role], user.id).order("created_at", { ascending: false });
     if (role === "reviewer") query = query.in("payload->>status", ["Submitted", "Queried", "Approved", "Rejected"]);
-    if (role === "patient") query = query.contains("payload", { audit: [{ action: "Submitted to insurer" }] });
     const { data, error } = await query.limit(100);
     if (error) fail("Claims could not be loaded.", 503);
     const claims = (data ?? []).map((row) => row.payload as Claim);
     if (role !== "patient") return json({ role: labels[role], claims, patients: [] });
-    const patients = claims.map(patientView);
+    const patients = claims.filter(visibleToPatient).map(patientView);
     return json({ role: labels[role], claims: [], patients });
   } catch (error) { return handle(error); }
 }
@@ -217,17 +216,20 @@ export async function POST(request: Request) {
           return blob;
         }) : packetSchema.parse(claim.packet);
         await db.from("claim_records").update({ analysis_stage: 1 }).eq("id", row.id).eq("analysis_token", analysisToken);
-        const analysis = analyze(packet);
+        // The hospital's other claims, to spot a repeat submission of the same admission.
+        const { data: siblings } = await db.from("claim_records").select("id,payload")
+          .eq("hospital_user", user.id).neq("id", row.id).order("created_at", { ascending: false }).limit(300);
+        const others = (siblings ?? []).map((item) => ({ id: item.id as string, status: (item.payload as Claim).status, packet: (item.payload as Claim).packet }));
+        const analysis = analyze(packet, others);
         const cited = analysis.findings.filter((finding) => finding.clause);
         if (cited.length && packet.policyUin) {
           const { data, error } = await db.from("policy_clauses").select("section,page,excerpt")
             .eq("policy_uin", packet.policyUin).in("section", cited.map((finding) => finding.clause!));
           if (error) fail("Policy evidence could not be loaded. Retry the analysis.", 503);
+          // Prefer the catalogued excerpt; clauses not yet in the catalog keep the rule engine's own quote and page.
           for (const finding of cited) {
-            const source = data.find((row) => row.section === finding.clause);
-            if (!source) fail("The policy catalog is missing a referenced clause. Check the database migration.", 503);
-            finding.quote = source.excerpt;
-            finding.page = source.page;
+            const source = data.find((item) => item.section === finding.clause);
+            if (source) { finding.quote = source.excerpt; finding.page = source.page; }
           }
         }
         if (row.files.length && analysis.route === "Fast-track ready") {

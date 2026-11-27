@@ -1,12 +1,12 @@
 "use client";
 
 import { Fragment, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
-import { ArrowUpRight, Check, CircleAlert, CircleCheck, CircleDashed, ClipboardCheck, ClipboardList, Clock3, FileText, HeartPulse, Hospital, Inbox, ListChecks, LogOut, MessageSquare, Minus, ShieldCheck, Trash2, Upload, Wallet } from "lucide-react";
+import { ArrowUpRight, Check, CircleAlert, CircleCheck, CircleDashed, ClipboardCheck, ClipboardList, Clock3, FileText, HeartPulse, Hospital, Inbox, KeyRound, ListChecks, LogOut, Menu, MessageSquare, Minus, ShieldCheck, Trash2, Upload, Wallet, X } from "lucide-react";
 import { createClient } from "@supabase/supabase-js";
-import { analyze, attachDocument, audit, conditionQuestions, decide, decisions, documentEditableStatuses, documentPlan, editableStatuses, journey, removeDocument, packetSchema, policyUrl, respondToQuery, rupees, setCondition, stages, type Claim, type ConditionKey, type Decision, type DocumentKind, type DocumentRequirement } from "@/lib/claims";
+import { analyze, attachDocument, audit, conditionQuestions, decide, decisions, documentEditableStatuses, documentPlan, findingKinds, editableStatuses, journey, removeDocument, packetSchema, policyUrl, respondToQuery, rupees, setCondition, stages, type Claim, type ConditionKey, type Decision, type DocumentKind, type DocumentRequirement } from "@/lib/claims";
 import { samples } from "@/lib/samples";
 import { readBill } from "@/lib/csv";
-import { patientView, type PatientClaim } from "@/lib/patient";
+import { patientView, visibleToPatient, type PatientClaim } from "@/lib/patient";
 import PatientQuestions from "./patient-questions";
 import LoginScreen from "./login-screen";
 
@@ -53,6 +53,15 @@ export default function Workspace({ hosted }: { hosted: boolean }) {
   const [showAudit, setShowAudit] = useState(false);
   const [claimType, setClaimType] = useState<Claim["packet"]["type"]>("DISCHARGE");
   const [queryReply, setQueryReply] = useState("");
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [userEmail, setUserEmail] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
+  useEffect(() => {
+    if (!menuOpen) return;
+    const close = (event: KeyboardEvent) => { if (event.key === "Escape") setMenuOpen(false); };
+    document.addEventListener("keydown", close);
+    return () => document.removeEventListener("keydown", close);
+  }, [menuOpen]);
   useEffect(() => { setQueryReply(""); }, [id]);
 
   async function request<T>(token: string, body?: object, query = ""): Promise<T> {
@@ -88,6 +97,7 @@ export default function Workspace({ hosted }: { hosted: boolean }) {
         setClaims([]); setPatients([]); setId(""); setDecision(null); setShowAudit(false); setError(""); setRoleLoaded(false);
       }
       setAccess(session?.access_token ?? "");
+      setUserEmail(session?.user.email ?? "");
       setReady(true);
     });
     return () => subscription.unsubscribe();
@@ -124,7 +134,7 @@ export default function Workspace({ hosted }: { hosted: boolean }) {
   const visible = queue.filter((item) => matchesView(item, deskView) && (filter === "All" || item.analysis?.route === filter));
   const selected = deskClaims.find((item) => item.id === id);
   const claim = role === roles[1] ? visible.find((item) => item.id === id) ?? visible[0] : selected;
-  const patientClaims = hosted ? patients : claims.filter((item) => item.audit.some((entry) => entry.action === "Submitted to insurer")).map(patientView);
+  const patientClaims = hosted ? patients : claims.filter(visibleToPatient).map(patientView);
   const activePatient = patientClaims.find((item) => item.id === id) ?? patientClaims[0];
   const info = claim && journey(claim);
   const lastEvent = claim?.audit.at(-1)?.at;
@@ -213,7 +223,7 @@ export default function Workspace({ hosted }: { hosted: boolean }) {
         setProgress(step);
         await new Promise((resolve) => setTimeout(resolve, 210));
       }
-      const analysis = analyze(item.packet);
+      const analysis = analyze(item.packet, claims.filter((other) => other.id !== item.id));
       save({ ...item, analysis, status: analysis.route === "Hospital action required" ? analysis.route : "Ready to submit",
         audit: [...item.audit, audit("AI copilot", "Pre-check complete", analysis.route)] });
     });
@@ -278,6 +288,12 @@ export default function Workspace({ hosted }: { hosted: boolean }) {
       : removeDocument(item, kind)));
   }
 
+  async function changePassword(password: string) {
+    if (!client) return "Password changes need a signed-in account.";
+    const { error: failure } = await client.auth.updateUser({ password });
+    return failure ? failure.message : null;
+  }
+
   function signOut() {
     setClaims([]); setPatients([]); setId(""); setDecision(null); setShowAudit(false);
     void client?.auth.signOut();
@@ -331,19 +347,25 @@ export default function Workspace({ hosted }: { hosted: boolean }) {
   return <>
     <header className="app-header">
       <div className="topbar">
+        <button type="button" className="menu-toggle" aria-label={menuOpen ? "Close menu" : "Open menu"} aria-expanded={menuOpen} aria-controls="app-nav"
+          onClick={() => setMenuOpen(!menuOpen)}>{menuOpen ? <X size={20} aria-hidden="true"/> : <Menu size={20} aria-hidden="true"/>}</button>
         <div className="brand"><ShieldCheck size={20} aria-hidden="true"/><span>Cashless Claims Copilot</span></div>
         {!hosted && <nav className="role-nav" aria-label="Switch role">{roles.map((item) =>
           <button className={role === item ? "nav-active" : ""} key={item} onClick={() => chooseRole(item)} aria-current={role === item ? "page" : undefined}>{item}</button>)}</nav>}
-        <span className="topbar-spacer" aria-hidden="true"/>
+        <ProfileMenu email={userEmail} role={role} hosted={hosted} onSignOut={signOut} onChangePassword={() => setShowPassword(true)}/>
       </div>
     </header>
     {hosted && !roleLoaded ? <main className="page" aria-live="polite">{error || "Loading assigned claims…"}</main> : <div className="app-frame">
-    <aside className="sidebar">
+    {/* On phones this becomes a drawer opened from the menu button; choosing an item closes it. */}
+    <aside id="app-nav" className={"sidebar" + (menuOpen ? " open" : "")}
+      onClick={(event) => { if ((event.target as HTMLElement).closest("a, button")) setMenuOpen(false); }}>
+      {!hosted && <div className="drawer-roles" role="group" aria-label="Switch role">{roles.map((item) =>
+        <button key={item} onClick={() => chooseRole(item)} aria-current={role === item ? "page" : undefined}>{item}</button>)}</div>}
       {role === roles[2] ? <nav className="side-links" aria-label="Patient portal sections">
         <a className="side-active" href="#claim-status"><HeartPulse size={19}/> Claim status</a>
         {activePatient && <><a href="#claim-timeline"><Clock3 size={19}/> Claim timeline</a>
           <a href="#claim-costs"><Wallet size={19}/> Cost breakdown</a>
-          <a href="#claim-help"><MessageSquare size={19}/> Claim questions</a></>}
+          <a href="#claim-help"><MessageSquare size={19}/> Claim assistant</a></>}
       </nav> : <nav className="side-links" aria-label="Workbench views">
         {deskViews.map(({ id: view, label, icon: Icon }) =>
           <button className={deskView === view ? "side-active" : ""} key={view} onClick={() => chooseDeskView(view)}
@@ -358,6 +380,7 @@ export default function Workspace({ hosted }: { hosted: boolean }) {
           : <a className="side-signout" href="/login"><LogOut size={18} aria-hidden="true"/> Sign out</a>}
       </div>
     </aside>
+    {menuOpen && <div className="drawer-backdrop" aria-hidden="true" onClick={() => setMenuOpen(false)}/>}
     <main className={role === roles[2] ? "page patient-page" : "page"}>
       <div className={role === roles[0] ? "sr-only" : "page-title"}>
         <div><h1>{role}</h1><p>{role === roles[0] ? "Prepare and submit cashless hospitalization claims." :
@@ -484,7 +507,7 @@ export default function Workspace({ hosted }: { hosted: boolean }) {
             <div><small>Approved amount</small><strong>{claim.approved === undefined ? "Pending" : rupees(claim.approved)}</strong></div>
           </section>
           <section className="panel">
-            <div className="tabs" aria-label="Claim evidence">{["Policy", "Billing", "Documents", "Extracted data"].map((value) => <button key={value} className={tab === value ? "tab-active" : ""} aria-pressed={tab === value} onClick={() => setTab(value)}>{value}</button>)}</div>
+            <div className="tabs" aria-label="Claim evidence">{[...findingKinds, "Extracted data"].map((value) => <button key={value} className={tab === value ? "tab-active" : ""} aria-pressed={tab === value} onClick={() => setTab(value)}>{value}</button>)}</div>
             {tab === "Extracted data" ? <ExtractedData claim={claim} open={hosted ? openSource : undefined}/> :
               claim.analysis?.findings.some((finding) => finding.kind === tab) ?
               claim.analysis.findings.filter((finding) => finding.kind === tab).map((finding, index) => <article className="finding" key={index}>
@@ -492,6 +515,7 @@ export default function Workspace({ hosted }: { hosted: boolean }) {
                 <p>{finding.detail}</p>{finding.evidence && <p className="muted">Evidence · {finding.evidence}</p>}
                 {finding.proposed !== undefined && <p>Amount flagged · {rupees(finding.proposed)}</p>}
                 {finding.clause && <blockquote>{finding.quote}<a href={policyUrl + "#page=" + finding.page} target="_blank" rel="noreferrer">{finding.clause} · p. {finding.page}<ArrowUpRight size={14}/></a></blockquote>}
+                {finding.reference && <blockquote className="guideline">{finding.reference}</blockquote>}
               </article>) : <p className="muted">No findings in this category.</p>}
           </section>
           {claim.status === "Submitted" && <div className="panel decision-bar">{decisions.map((item) => <button className={item === "Approve" ? "primary" : "secondary"} key={item} disabled={!!busy} onClick={() => {
@@ -515,6 +539,9 @@ export default function Workspace({ hosted }: { hosted: boolean }) {
         {error && <p className="error" role="alert">{error}</p>}
         <div className="dialog-actions"><button type="button" className="secondary" disabled={!!busy} onClick={() => { setDecision(null); setError(""); }}>Cancel</button><button className="primary" disabled={!!busy}>{busy || "Confirm decision"}</button></div>
       </form>
+    </Modal>}
+    {showPassword && <Modal labelledBy="password-title" onDismiss={() => setShowPassword(false)}>
+      <ChangePassword onSave={changePassword} onClose={() => setShowPassword(false)}/>
     </Modal>}
     {showAudit && claim && <Modal labelledBy="audit-title" onDismiss={() => setShowAudit(false)}>
       <div className="finding-heading"><h2 id="audit-title">Audit trail · {claim.id}</h2><button className="secondary" autoFocus onClick={() => setShowAudit(false)}>Close</button></div>
@@ -612,6 +639,69 @@ function DocRow({ item, claim, known, canUpload, onPick, onDropFiles, onRemove }
   </li>;
 }
 
+function ProfileMenu({ email, role, hosted, onSignOut, onChangePassword }: {
+  email: string; role: string; hosted: boolean; onSignOut: () => void; onChangePassword: () => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const outside = (event: MouseEvent) => { if (!ref.current?.contains(event.target as Node)) setOpen(false); };
+    const escape = (event: KeyboardEvent) => { if (event.key === "Escape") setOpen(false); };
+    document.addEventListener("mousedown", outside);
+    document.addEventListener("keydown", escape);
+    return () => { document.removeEventListener("mousedown", outside); document.removeEventListener("keydown", escape); };
+  }, [open]);
+  const initial = (email || role).charAt(0).toUpperCase();
+  return <div className="profile" ref={ref}>
+    <button type="button" className="profile-button" aria-haspopup="menu" aria-expanded={open} aria-label="Account menu" onClick={() => setOpen(!open)}>
+      <span className="avatar" aria-hidden="true">{initial}</span>
+    </button>
+    {open && <div className="profile-menu" role="menu" aria-label="Account">
+      <div className="profile-head"><span className="avatar" aria-hidden="true">{initial}</span>
+        <div><strong>{email || "Local workspace"}</strong><small>{role}</small></div></div>
+      {hosted && <button type="button" role="menuitem" onClick={() => { setOpen(false); onChangePassword(); }}>
+        <KeyRound size={16} aria-hidden="true"/> Change password</button>}
+      {hosted
+        ? <button type="button" role="menuitem" className="danger" onClick={() => { setOpen(false); onSignOut(); }}><LogOut size={16} aria-hidden="true"/> Sign out</button>
+        : <a role="menuitem" className="danger" href="/login"><LogOut size={16} aria-hidden="true"/> Sign out</a>}
+    </div>}
+  </div>;
+}
+
+function ChangePassword({ onSave, onClose }: { onSave: (password: string) => Promise<string | null>; onClose: () => void }) {
+  const [password, setPassword] = useState("");
+  const [confirmation, setConfirmation] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [message, setMessage] = useState<{ ok: boolean; text: string } | null>(null);
+  const problem = password && password.length < 8 ? "Use at least 8 characters."
+    : confirmation && password !== confirmation ? "The passwords do not match." : "";
+  if (message?.ok) return <div className="stack">
+    <h2 id="password-title">Password changed</h2>
+    <p>{message.text}</p>
+    <div className="dialog-actions"><button className="primary" autoFocus onClick={onClose}>Done</button></div>
+  </div>;
+  return <form className="stack" onSubmit={async (event) => {
+    event.preventDefault();
+    if (problem || !password || password !== confirmation) return;
+    setSaving(true);
+    const failure = await onSave(password);
+    setSaving(false);
+    setMessage(failure ? { ok: false, text: failure } : { ok: true, text: "Use your new password the next time you sign in." });
+  }}>
+    <h2 id="password-title">Change password</h2>
+    <label>New password<input type="password" autoComplete="new-password" autoFocus value={password} minLength={8} required
+      onChange={(event) => setPassword(event.target.value)}/></label>
+    <label>Confirm new password<input type="password" autoComplete="new-password" value={confirmation} required
+      onChange={(event) => setConfirmation(event.target.value)}/></label>
+    {(problem || message) && <p className="error" role="alert">{problem || message?.text}</p>}
+    <div className="dialog-actions">
+      <button type="button" className="secondary" disabled={saving} onClick={onClose}>Cancel</button>
+      <button className="primary" disabled={saving || !!problem || !password || password !== confirmation}>{saving ? "Saving…" : "Change password"}</button>
+    </div>
+  </form>;
+}
+
 function Modal({ labelledBy, onDismiss, children }: { labelledBy: string; onDismiss: () => void; children: ReactNode }) {
   const ref = useRef<HTMLDialogElement>(null);
   useEffect(() => {
@@ -630,7 +720,8 @@ function ExtractedData({ claim, open }: { claim: Claim; open?: (id: string, file
     ["Patient", p.patient], ["Age", p.age], ["Hospital", p.hospital], ["Insurer", p.insurer],
     ["Policy number", p.policyNumber], ["Policy wording", p.policyUin],
     ["Diagnosis", p.diagnosis], ["Procedure", p.procedure], ["ICD-10", p.icd10],
-    ["Admission", p.admission], ["Discharge", p.discharge], ["Clinical course", p.course]
+    ["Admission", p.admission], ["Discharge", p.discharge], ["Clinical course", p.course],
+    ["Prescribed medicines", p.medicines?.length ? p.medicines.join("; ") : undefined]
   ];
   return <div className="stack">
     <dl className="data-list">{rows.filter(([, value]) => value !== undefined).map(([key, value]) =>
@@ -673,7 +764,9 @@ function Patient({ claim, list, select }: { claim: PatientClaim; list: PatientCl
   return <div className="stack">
     {list.length > 1 && <label>Claim<select value={claim.id} onChange={(event) => select(event.target.value)}>{list.map((item) => <option key={item.id}>{item.id}</option>)}</select></label>}
     <section className="panel patient-status" id="claim-status"><Badge value={claim.status === "Submitted" ? "In review" : claim.status}/><h2>{statusLine}</h2>
-      {claim.reason && <p>{claim.reason}</p>}<p>{claim.next.action}</p>
+      {claim.reason && <p>{claim.reason}</p>}
+      {claim.missing.length > 0 && <p className="patient-missing">Your hospital still needs to send: <strong>{claim.missing.join(", ")}</strong>.</p>}
+      <p>{claim.next.action}</p>
       <div className="patient-meta"><span>Claim {claim.id}</span><span>{claim.next.owner === "Completed" ? "Review complete" : "With " + claim.next.owner.toLowerCase()}</span></div>
     </section>
     <section className="panel" id="claim-timeline"><h2>Claim timeline</h2><ol className="steps patient-steps">

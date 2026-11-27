@@ -35,7 +35,9 @@ const instructions = [
   "Report verifiedKinds only for documents whose actual contents match their supplied label. Signed forms and summaries require visible sign-off.",
   "Use the bill’s stated total for declared, and individual line totals for lines. Keep duplicates as separate lines.",
   "Use the claim summary for patient, admission and discharge; independently extract billPatient, billAdmission and billDischarge from the bill.",
-  "Only return values backed by the provided documents and cite filenames and pages where possible."
+  "Only return values backed by the provided documents and cite filenames and pages where possible.",
+  "Documents may be scanned pages, phone photos or handwritten (for example prescriptions). Read handwriting carefully and leave out any value you cannot read with confidence.",
+  "List the medicines named on prescriptions in medicines, one entry per medicine with its strength and dosing if written."
 ].join(" ");
 
 /** A failure of one AI provider. The next provider, if configured, is tried after one of these. */

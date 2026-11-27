@@ -4,9 +4,11 @@ import { analyze, attachDocument, decide, documentPlan, journey, packetSchema, r
 import { samples } from "../lib/samples.ts";
 import { readBill } from "../lib/csv.ts";
 import { extractPacket } from "../lib/extract.ts";
-import { patientView } from "../lib/patient.ts";
+import { patientView, visibleToPatient } from "../lib/patient.ts";
+import { answerQuestion } from "../lib/assistant.ts";
+import { findStayGuideline } from "../lib/guidelines.ts";
 
-const clean = new Set(["CLM-001", "CLM-009", "CLM-010"]);
+const clean = new Set(["CLM-001", "CLM-009", "CLM-010", "CLM-017"]);
 const hospital = new Set(["CLM-002", "CLM-011"]);
 const expectedFinding = {
   "CLM-002": "Signed discharge summary missing",
@@ -21,7 +23,8 @@ const expectedFinding = {
   "CLM-013": "Eligibility needs review",
   "CLM-014": "Check cosmetic surgery exclusion",
   "CLM-015": "Co-payment applies",
-  "CLM-016": "Investigation reports to follow"
+  "CLM-016": "Investigation reports to follow",
+  "CLM-018": "Listed non-payable charge"
 };
 for (const sample of samples) {
   test(sample.id + " routes the normalized packet", () => {
@@ -237,6 +240,71 @@ test("a wrong upload can be removed and replaced until the claim is submitted", 
   assert.equal(removeDocument({ ...replaced, status: "Queried" }, kind).status, "Queried");
   assert.throws(() => removeDocument({ ...replaced, status: "Submitted" }, kind), /submitted/);
   assert.throws(() => attachDocument({ ...draft, status: "Approved" }, kind, "late.pdf"), /submitted/);
+});
+
+test("length of stay is checked against the guideline table", () => {
+  const base = samples.find((item) => item.id === "CLM-001").packet;
+  const stay = (packet) => analyze(packet).findings.find((finding) => finding.title === "Review extended stay");
+  assert.equal(findStayGuideline("Fever", undefined, "J18.9").condition, "Community-acquired pneumonia");
+  assert.equal(findStayGuideline("Community acquired pneumonia").condition, "Community-acquired pneumonia");
+  assert.equal(findStayGuideline("Elective rhinoplasty"), undefined);
+
+  const pneumonia = { ...base, diagnosis: "Pneumonia", admission: "2026-11-01", discharge: "2026-11-10", lines: [{ name: "Package", date: "2026-11-02", amount: base.declared }] };
+  const flagged = stay(pneumonia);
+  assert.equal(flagged.kind, "Clinical");
+  assert.match(flagged.detail, /9 nights/);
+  assert.match(flagged.evidence, /J18/);
+  assert.ok(flagged.reference);
+  assert.equal(stay({ ...pneumonia, course: "Required ICU care and ventilation" }), undefined);
+  assert.equal(stay({ ...pneumonia, discharge: "2026-11-06" }), undefined);
+  assert.match(stay({ ...base, diagnosis: "Cataract surgery", discharge: "2026-11-15" }).detail, /day-care/);
+  assert.equal(stay(base), undefined);
+});
+
+test("a repeat submission of the same admission is flagged", () => {
+  const original = samples.find((item) => item.id === "CLM-002");
+  const repeat = samples.find((item) => item.id === "CLM-017");
+  const finding = analyze(repeat.packet, [original]).findings.find((item) => item.title === "Possible duplicate claim");
+  assert.ok(finding && finding.detail.includes("CLM-002"));
+  assert.equal(analyze(repeat.packet, [original]).route, "Needs review");
+  // A pre-auth and its final discharge claim for the same stay are a normal pair, and rejected claims do not count.
+  assert.equal(analyze(repeat.packet, [{ ...original, packet: { ...original.packet, type: "PRE_AUTH" } }]).route, "Fast-track ready");
+  assert.equal(analyze(repeat.packet, [{ ...original, status: "Rejected" }]).route, "Fast-track ready");
+  assert.equal(analyze(repeat.packet, samples.filter((item) => item.id !== "CLM-017" && item.id !== "CLM-002")).route, "Fast-track ready");
+});
+
+test("listed non-payable items are deducted before co-pay", () => {
+  const claim = samples.find((item) => item.id === "CLM-018");
+  const analysis = analyze(claim.packet);
+  const items = analysis.findings.filter((finding) => finding.title === "Listed non-payable charge");
+  assert.deepEqual(items.map((finding) => finding.quote), ["MASK", "LAUNDRY CHARGES", "TELEVISION CHARGES"]);
+  assert.ok(items.every((finding) => finding.clause === "Annexure A · List I"));
+  assert.equal(analysis.estimate, 4465000);
+  // Ordinary hospital lines are not caught by the list.
+  assert.equal(analyze(samples.find((item) => item.id === "CLM-001").packet).findings.length, 0);
+});
+
+test("patients see what is missing and get answers in their language", () => {
+  const draft = samples.find((item) => item.id === "CLM-002");
+  assert.equal(visibleToPatient(draft), false);
+  const checked = { ...draft, analysis: analyze(draft.packet), status: "Hospital action required" };
+  assert.equal(visibleToPatient(checked), true);
+  const patient = patientView(checked);
+  assert.deepEqual(patient.missing, ["Signed discharge summary"]);
+  assert.ok(!("packet" in patient) && !("analysis" in patient));
+
+  assert.match(answerQuestion("What's missing?", "en", patient), /signed discharge summary/);
+  assert.match(answerQuestion("क्या बाकी है?", "hi", patient), /हस्ताक्षरित डिस्चार्ज सारांश/);
+  assert.match(answerQuestion("என்ன ஆவணம் இல்லை?", "ta", patient), /கையொப்பமிட்ட டிஸ்சார்ஜ் சுருக்கம்/);
+  assert.match(answerQuestion("claim status", "ta", patient), /மருத்துவமனை/);
+  assert.equal(answerQuestion("hello", "en", patient), answerQuestion("vanakkam", "en", patient));
+
+  const approved = patientView({ ...checked, status: "Approved", approved: 4500000 });
+  assert.deepEqual(approved.missing, []);
+  assert.match(answerQuestion("How much do I have to pay?", "en", approved), /approved ₹45,000\. Your share is ₹3,000/);
+  assert.match(answerQuestion("evvalavu panam?", "ta", approved), /₹3,000/);
+  assert.match(answerQuestion("What happens next?", "hi", approved), /फ़ैसला हो चुका है/);
+  assert.match(answerQuestion("random words", "en", approved), /I can tell you/);
 });
 
 test("co-pay is applied once to the admissible amount", () => {
