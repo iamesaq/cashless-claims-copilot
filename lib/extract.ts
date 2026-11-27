@@ -35,7 +35,10 @@ export async function extractPacket(
   const key = process.env.GEMINI_API_KEY;
   if (!key) throw new Error("Gemini extraction is unavailable. Ask the demo owner to configure the key or use a sample packet.");
   const model = process.env.GEMINI_MODEL || "gemini-3.8-flash";
-  const signal = AbortSignal.timeout(65_000);
+  const signal = AbortSignal.timeout(80_000);
+  const started = Date.now();
+  let phase = "preparing the documents";
+  let totalBytes = 0;
   const headers = { "x-goog-api-key": key, "Content-Type": "application/json" };
   const remoteFiles: string[] = [];
   const parts: Record<string, unknown>[] = [{ text: [
@@ -51,9 +54,11 @@ export async function extractPacket(
   try {
     for (const attachment of attachments) {
       signal.throwIfAborted();
+      phase = "downloading " + attachment.name;
       const blob = await download(attachment.path);
       if (blob.size === 0 || blob.size > 20 * 1024 * 1024) throw new Error("A document exceeds the 20 MB limit or is empty.");
       const bytes = new Uint8Array(await blob.arrayBuffer());
+      totalBytes += bytes.length;
       const mimeType = mediaType(bytes);
       if (mimeType !== blob.type) throw new Error("A document’s file type does not match its contents.");
       parts.push({ text: JSON.stringify({ documentName: attachment.name, documentType: attachment.kind }) });
@@ -62,6 +67,7 @@ export async function extractPacket(
         parts.push({ inlineData: { mimeType, data: Buffer.from(bytes).toString("base64") } });
         continue;
       }
+      phase = "uploading " + attachment.name + " to Gemini";
       const start = await fetch(provider + "/upload/v1beta/files", {
         method: "POST", signal,
         headers: { ...headers, "X-Goog-Upload-Protocol": "resumable", "X-Goog-Upload-Command": "start",
@@ -97,6 +103,7 @@ export async function extractPacket(
         ...(thinkingConfig ? { thinkingConfig } : {})
       } })
     });
+    phase = "waiting for Gemini to read the documents";
     let response = await generate(thinking);
     if (response.status === 400 && thinking) response = await generate();
     if (response.status === 429) throw new Error("Gemini’s quota is temporarily exhausted. Retry later or use a sample claim.");
@@ -137,7 +144,9 @@ export async function extractPacket(
     }
     return packet.data;
   } catch (error) {
-    if (signal.aborted) throw new Error("Document extraction timed out. Retry the pre-check.");
+    console.error("[extract] failed", { model, phase, files: attachments.length, megabytes: +(totalBytes / 1048576).toFixed(2), seconds: Math.round((Date.now() - started) / 1000) });
+    if (signal.aborted) throw new Error("Document extraction timed out after " + Math.round((Date.now() - started) / 1000) + "s while " + phase +
+      " (model " + model + ", " + attachments.length + " file" + (attachments.length === 1 ? "" : "s") + ", " + (totalBytes / 1048576).toFixed(1) + " MB). Retry, or upload fewer or smaller documents.");
     if (error instanceof SyntaxError || error instanceof z.ZodError) throw new Error("Gemini returned incomplete or invalid fields. Retry or use a structured packet.");
     throw error;
   } finally {
