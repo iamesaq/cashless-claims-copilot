@@ -94,6 +94,17 @@ test("answering an admission question resets the pre-check", () => {
   assert.throws(() => setCondition({ ...claim, status: "Submitted" }, "patientPaid", true));
 });
 
+test("extraction names the claim fields it could not find", async (t) => {
+  const previous = process.env.GEMINI_API_KEY;
+  process.env.GEMINI_API_KEY = "test-only";
+  t.after(() => { if (previous === undefined) delete process.env.GEMINI_API_KEY; else process.env.GEMINI_API_KEY = previous; });
+  const empty = { ...samples[0].packet, patient: "", diagnosis: "", admission: "", declared: 0, lines: [], documents: [] };
+  const file = { name: "id.pdf", path: "example", kind: "Photo ID" };
+  t.mock.method(globalThis, "fetch", async () => Response.json({ candidates: [{ content: { parts: [{ text: JSON.stringify({ verifiedKinds: ["Photo ID"] }) }] } }] }));
+  await assert.rejects(extractPacket(empty, [file], async () => new Blob(["%PDF-1.7 fixture"], { type: "application/pdf" })),
+    (error) => ["patient name", "admission date", "diagnosis"].every((field) => error.message.includes(field)));
+});
+
 test("co-pay is applied once to the admissible amount", () => {
   const packet = samples.find((item) => item.id === "CLM-015").packet;
   assert.equal(analyze(packet).estimate, 4132500);

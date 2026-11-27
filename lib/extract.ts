@@ -130,7 +130,11 @@ export async function extractPacket(
     const packet = packetSchema.safeParse({ ...baseline, ...fields, sources,
       documents: [...new Set([...base.documents.filter((kind) => !replacedKinds.has(kind)),
         ...fields.verifiedKinds.filter((kind) => replacedKinds.has(kind))])] });
-    if (!packet.success) throw new Error("Some required claim fields could not be extracted. Add supporting documents or use a structured packet.");
+    if (!packet.success) {
+      const labels: Record<string, string> = { patient: "patient name", admission: "admission date", diagnosis: "diagnosis", declared: "bill total", discharge: "discharge date" };
+      const fields = [...new Set(packet.error.issues.map((issue) => labels[String(issue.path[0] ?? "discharge")] ?? String(issue.path[0] ?? "discharge date")))];
+      throw new Error("Could not find or read: " + fields.join(", ") + ". Upload a document that shows " + (fields.length > 1 ? "these" : "this") + " clearly, such as the admission advice or discharge summary, or use a structured packet.");
+    }
     return packet.data;
   } catch (error) {
     if (signal.aborted) throw new Error("Document extraction timed out. Retry the pre-check.");
