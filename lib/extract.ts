@@ -84,7 +84,12 @@ export async function extractPacket(
       } })
     });
     if (response.status === 429) throw new Error("Gemini’s quota is temporarily exhausted. Retry later or use a sample claim.");
-    if (!response.ok) throw new Error("Gemini extraction failed. Check the configured model and retry.");
+    if (!response.ok) {
+      const reason = await response.json().then((body: { error?: { message?: string } }) => body.error?.message?.slice(0, 200)).catch(() => undefined);
+      const hint = response.status === 404 ? " The model “" + model + "” was not found. Set GEMINI_MODEL to a model your key can use."
+        : response.status === 400 || response.status === 403 ? " Check that GEMINI_API_KEY is valid and GEMINI_MODEL supports documents." : " Retry in a moment.";
+      throw new Error("Gemini extraction failed (HTTP " + response.status + ")." + hint + (reason ? " Provider said: " + reason : ""));
+    }
     const result = await response.json() as { candidates?: { content?: { parts?: { text?: string; thought?: boolean }[] } }[] };
     const output = result.candidates?.[0]?.content?.parts?.filter((part) => !part.thought).map((part) => part.text ?? "").join("");
     if (!output) throw new Error("Gemini returned no usable extraction. Try clearer documents.");
