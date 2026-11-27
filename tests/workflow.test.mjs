@@ -105,6 +105,37 @@ test("extraction names the claim fields it could not find", async (t) => {
     (error) => ["patient name", "admission date", "diagnosis"].every((field) => error.message.includes(field)));
 });
 
+test("extraction retries busy responses and can use a backup model", async (t) => {
+  const saved = { key: process.env.GEMINI_API_KEY, retry: process.env.GEMINI_RETRY_MS, fallback: process.env.GEMINI_FALLBACK_MODEL, model: process.env.GEMINI_MODEL };
+  Object.assign(process.env, { GEMINI_API_KEY: "test-only", GEMINI_RETRY_MS: "0", GEMINI_MODEL: "primary-model" });
+  delete process.env.GEMINI_FALLBACK_MODEL;
+  t.after(() => {
+    for (const [name, value] of [["GEMINI_API_KEY", saved.key], ["GEMINI_RETRY_MS", saved.retry], ["GEMINI_FALLBACK_MODEL", saved.fallback], ["GEMINI_MODEL", saved.model]]) {
+      if (value === undefined) delete process.env[name]; else process.env[name] = value;
+    }
+  });
+  const sample = samples.find((item) => item.id === "CLM-002");
+  const file = { name: "summary.pdf", path: "example", kind: "Signed discharge summary" };
+  const download = async () => new Blob(["%PDF-1.7 fixture"], { type: "application/pdf" });
+  const ok = () => Response.json({ candidates: [{ content: { parts: [{ text: JSON.stringify({ verifiedKinds: [file.kind] }) }] } }] });
+  const busy = () => Response.json({ error: { message: "high demand" } }, { status: 503 });
+  const calls = [];
+  const provider = t.mock.method(globalThis, "fetch", async (url) => { calls.push(String(url)); return calls.length < 3 ? busy() : ok(); });
+  assert.ok((await extractPacket(sample.packet, [file], download)).documents.includes(file.kind));
+  assert.equal(calls.length, 3);
+
+  calls.length = 0;
+  provider.mock.mockImplementation(async (url) => { calls.push(String(url)); return busy(); });
+  await assert.rejects(extractPacket(sample.packet, [file], download), /HTTP 503.*GEMINI_FALLBACK_MODEL/);
+  assert.equal(calls.length, 4);
+
+  calls.length = 0;
+  process.env.GEMINI_FALLBACK_MODEL = "backup-model";
+  provider.mock.mockImplementation(async (url) => { calls.push(String(url)); return String(url).includes("backup-model") ? ok() : busy(); });
+  assert.ok((await extractPacket(sample.packet, [file], download)).documents.includes(file.kind));
+  assert.ok(calls.at(-1).includes("backup-model"));
+});
+
 test("co-pay is applied once to the admissible amount", () => {
   const packet = samples.find((item) => item.id === "CLM-015").packet;
   assert.equal(analyze(packet).estimate, 4132500);

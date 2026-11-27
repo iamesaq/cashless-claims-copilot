@@ -95,22 +95,42 @@ export async function extractPacket(
     }
     // Extraction needs no deliberation, and long reasoning can exceed the time limit. Ask for minimal
     // thinking where the model family supports it, and retry without it if the provider rejects the setting.
-    const thinking = /^gemini-2\.5-flash/.test(model) ? { thinkingBudget: 0 } : /^gemini-[3-9]/.test(model) ? { thinkingLevel: "minimal" } : undefined;
-    const generate = (thinkingConfig?: object) => fetch(provider + "/v1beta/models/" + encodeURIComponent(model) + ":generateContent", {
+    const thinkingFor = (name: string) => /^gemini-2\.5-flash/.test(name) ? { thinkingBudget: 0 } : /^gemini-[3-9]/.test(name) ? { thinkingLevel: "minimal" } : undefined;
+    let activeModel = model;
+    let thinking = thinkingFor(activeModel);
+    const generate = () => fetch(provider + "/v1beta/models/" + encodeURIComponent(activeModel) + ":generateContent", {
       method: "POST", headers, signal,
       body: JSON.stringify({ contents: [{ parts }], generationConfig: {
         responseMimeType: "application/json", responseJsonSchema: responseSchema, maxOutputTokens: 8192,
-        ...(thinkingConfig ? { thinkingConfig } : {})
+        ...(thinking ? { thinkingConfig: thinking } : {})
       } })
     });
+    const overloaded = (status: number) => [500, 502, 503, 504].includes(status);
+    const pause = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+    const retryMs = Number(process.env.GEMINI_RETRY_MS ?? 2000);
+    const fallback = process.env.GEMINI_FALLBACK_MODEL?.trim();
     phase = "waiting for Gemini to read the documents";
-    let response = await generate(thinking);
-    if (response.status === 400 && thinking) response = await generate();
+    let response = await generate();
+    if (response.status === 400 && thinking) { thinking = undefined; response = await generate(); }
+    // Google sometimes returns 503 "high demand". Retry with a short backoff, then try the backup model if one is set.
+    for (let attempt = 1; overloaded(response.status) && attempt <= 3; attempt++) {
+      phase = "waiting for Gemini, which is busy (retry " + attempt + ")";
+      await pause(retryMs * attempt);
+      signal.throwIfAborted();
+      response = await generate();
+    }
+    if (overloaded(response.status) && fallback && fallback !== activeModel) {
+      activeModel = fallback;
+      thinking = thinkingFor(activeModel);
+      phase = "waiting for the backup model " + activeModel;
+      response = await generate();
+      if (response.status === 400 && thinking) { thinking = undefined; response = await generate(); }
+    }
     if (response.status === 429) throw new Error("Gemini’s quota is temporarily exhausted. Retry later or use a sample claim.");
     if (!response.ok) {
       const reason = await response.json().then((body: { error?: { message?: string } }) => body.error?.message?.slice(0, 200)).catch(() => undefined);
-      const hint = response.status === 404 ? " The model “" + model + "” was not found. Set GEMINI_MODEL to a model your key can use."
-        : response.status === 400 || response.status === 403 ? " Check that GEMINI_API_KEY is valid and GEMINI_MODEL supports documents." : " Retry in a moment.";
+      const hint = response.status === 404 ? " The model “" + activeModel + "” was not found. Set GEMINI_MODEL to a model your key can use."
+        : response.status === 400 || response.status === 403 ? " Check that GEMINI_API_KEY is valid and GEMINI_MODEL supports documents." : overloaded(response.status) ? " Google is busy and did not recover after several retries. Wait a minute and retry." + (fallback ? "" : " You can also set GEMINI_FALLBACK_MODEL to a backup model.") : " Retry in a moment.";
       throw new Error("Gemini extraction failed (HTTP " + response.status + ")." + hint + (reason ? " Provider said: " + reason : ""));
     }
     const result = await response.json() as { candidates?: { content?: { parts?: { text?: string; thought?: boolean }[] } }[] };
