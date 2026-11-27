@@ -90,7 +90,10 @@ export async function extractPacket(
     const response = await fetch(provider + "/v1beta/models/" + encodeURIComponent(model) + ":generateContent", {
       method: "POST", headers, signal,
       body: JSON.stringify({ contents: [{ parts }], generationConfig: {
-        responseMimeType: "application/json", responseJsonSchema: responseSchema, maxOutputTokens: 8192
+        responseMimeType: "application/json", responseJsonSchema: responseSchema, maxOutputTokens: 8192,
+        // Extraction needs no deliberation. Gemini 2.5 Flash models accept a zero thinking budget,
+        // which avoids long reasoning delays. Other models keep their defaults.
+        ...(/^gemini-2\.5-flash(-lite)?(-\d+)?$/.test(model) ? { thinkingConfig: { thinkingBudget: 0 } } : {})
       } })
     });
     if (response.status === 429) throw new Error("Gemini’s quota is temporarily exhausted. Retry later or use a sample claim.");
