@@ -13,8 +13,18 @@ export function mediaType(bytes: Uint8Array) {
 const extractionSchema = packetFields.omit({ documents: true, type: true }).partial().extend({
   verifiedKinds: z.array(z.enum(documentKinds))
 });
-const jsonSchema = z.toJSONSchema(extractionSchema);
-const { $schema: _schema, ...responseSchema } = jsonSchema;
+// Gemini rejects schemas with many size limits ("too many states for serving"), so send a
+// lean schema. The full Zod rules still validate everything the model returns.
+const sizeLimits = new Set(["maxLength", "minLength", "maxItems", "minItems", "minimum", "maximum", "exclusiveMinimum",
+  "exclusiveMaximum", "pattern", "format", "multipleOf", "$schema"]);
+function lean(node: unknown): unknown {
+  if (Array.isArray(node)) return node.map(lean);
+  if (node && typeof node === "object") {
+    return Object.fromEntries(Object.entries(node).filter(([key]) => !sizeLimits.has(key)).map(([key, value]) => [key, lean(value)]));
+  }
+  return node;
+}
+const responseSchema = lean(z.toJSONSchema(extractionSchema)) as Record<string, unknown>;
 const provider = "https://generativelanguage.googleapis.com";
 
 export async function extractPacket(
