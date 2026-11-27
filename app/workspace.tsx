@@ -1,9 +1,9 @@
 "use client";
 
 import { Fragment, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
-import { Activity, ArrowUpRight, Check, CircleAlert, ClipboardCheck, ClipboardList, Clock3, FileText, FolderOpen, HeartPulse, Hospital, Inbox, ListChecks, MessageSquare, ShieldCheck, UploadCloud, UserRound, Wallet, type LucideIcon } from "lucide-react";
+import { ArrowUpRight, Check, CircleAlert, CircleCheck, CircleDashed, ClipboardCheck, ClipboardList, Clock3, FileText, HeartPulse, Hospital, Inbox, ListChecks, MessageSquare, Minus, ShieldCheck, Upload, Wallet } from "lucide-react";
 import { createClient } from "@supabase/supabase-js";
-import { analyze, audit, conditionQuestions, decide, decisions, documentKinds, documentPlan, editableStatuses, journey, packetSchema, policyUrl, respondToQuery, rupees, setCondition, stages, type Claim, type ConditionKey, type Decision, type DocumentKind, type DocumentRequirement } from "@/lib/claims";
+import { analyze, audit, conditionQuestions, decide, decisions, documentPlan, editableStatuses, journey, packetSchema, policyUrl, respondToQuery, rupees, setCondition, stages, type Claim, type ConditionKey, type Decision, type DocumentKind, type DocumentRequirement } from "@/lib/claims";
 import { samples } from "@/lib/samples";
 import { readBill } from "@/lib/csv";
 import { patientView, type PatientClaim } from "@/lib/patient";
@@ -51,7 +51,6 @@ export default function Workspace({ hosted }: { hosted: boolean }) {
   const [citation, setCitation] = useState("");
   const [amount, setAmount] = useState("");
   const [showAudit, setShowAudit] = useState(false);
-  const [docKind, setDocKind] = useState<typeof documentKinds[number]>("Signed discharge summary");
   const [claimType, setClaimType] = useState<Claim["packet"]["type"]>("DISCHARGE");
   const [queryReply, setQueryReply] = useState("");
   useEffect(() => { setQueryReply(""); }, [id]);
@@ -136,8 +135,25 @@ export default function Workspace({ hosted }: { hosted: boolean }) {
   const documents = new Set([...(selected?.packet.documents ?? []), ...(selected?.uploads?.map((file) => file.kind) ?? [])]);
   const attached = required.filter((kind) => documents.has(kind)).length;
   const canEditConditions = !!selected && editableStatuses.includes(selected.status) && !busy;
-  const fileInput = useRef<HTMLInputElement>(null);
+  const docInput = useRef<HTMLInputElement>(null);
+  const packetInput = useRef<HTMLInputElement>(null);
+  const kindRef = useRef<DocumentKind | null>(null);
   const canPrecheck = selected && ["Draft", "Ready to submit", "Hospital action required"].includes(selected.status);
+  const canUpload = hosted && !busy && (!selected || ["Draft", "Ready to submit", "Hospital action required", "Queried"].includes(selected.status));
+  // One primary action that follows the claim: run the pre-check, then submit.
+  const claimReady = selected?.status === "Ready to submit";
+  const missingCount = required.length - attached;
+  const primaryLabel = busy === "Submitting claim" ? "Submitting…" : busy === "Running pre-check" ? "Running pre-check…"
+    : claimReady ? "Submit to insurer" : selected && failedPrecheck === selected.id ? "Retry pre-check" : selected?.analysis ? "Re-run pre-check" : "Run pre-check";
+  const primaryDisabled = !!busy || (claimReady ? false : !canPrecheck);
+  const primaryAction = () => { if (!selected) return; if (claimReady) submit(selected); else if (canPrecheck) precheck(selected); };
+  const hint = !selected ? "Upload a document or load a sample to begin."
+    : selected.status === "Hospital action required" ? "Fix the items above, then re-run the pre-check."
+    : selected.status === "Queried" ? "Answer the insurer’s query above, then re-run the pre-check."
+    : ["Submitted", "Approved", "Rejected"].includes(selected.status) ? "This claim has been sent to the insurer."
+    : claimReady ? "Pre-check complete. Review the results, then submit to the insurer."
+    : !selected.analysis && missingCount > 0 ? missingCount + " required document" + (missingCount === 1 ? "" : "s") + " still missing. You can run the pre-check anyway to see everything that needs attention."
+    : "";
 
   function save(item: Claim) {
     setClaims((prev) => prev.some((old) => old.id === item.id)
@@ -208,7 +224,7 @@ export default function Workspace({ hosted }: { hosted: boolean }) {
       : { ...item, status: "Submitted", audit: [...item.audit, audit("Hospital", "Submitted to insurer", "Awaiting reviewer decision")] }));
   }
 
-  function upload(file: File) {
+  function upload(file: File, kind?: DocumentKind) {
     void run("Uploading " + file.name, async () => {
       if (!/\.(json|csv|pdf|png|jpe?g)$/i.test(file.name) || file.size === 0 || file.size > 20 * 1024 * 1024) throw new Error("Choose a PDF, PNG, JPG, JSON, or CSV up to 20 MB.");
       if (selected && !["Draft", "Ready to submit", "Hospital action required", "Queried"].includes(selected.status)) throw new Error("Select a draft or start a new claim.");
@@ -220,10 +236,11 @@ export default function Workspace({ hosted }: { hosted: boolean }) {
         packet = packetSchema.parse({ ...packet, lines: readBill(await file.text()), documents: Array.from(new Set([...packet.documents, "Itemized bill"])) });
       } else {
         if (!client) throw new Error("PDF and image extraction is available when Supabase and Gemini are configured. Try a sample or structured JSON here.");
+        if (!kind) throw new Error("Use the Upload button on a document row so the app knows which document this is.");
         const ticket = await request<{ path: string; token: string }>(access, { action: "upload", name: file.name });
         const { error: failure } = await client.storage.from("claim-documents").uploadToSignedUrl(ticket.path, ticket.token, file);
         if (failure) throw new Error(failure.message);
-        save(await request<Claim>(access, { action: "register", id: selected?.id, path: ticket.path, name: file.name, kind: docKind, type: selected?.packet.type ?? claimType }));
+        save(await request<Claim>(access, { action: "register", id: selected?.id, path: ticket.path, name: file.name, kind, type: selected?.packet.type ?? claimType }));
         return;
       }
       if (!packet) return;
@@ -243,8 +260,14 @@ export default function Workspace({ hosted }: { hosted: boolean }) {
   }
 
   function uploadFor(kind: DocumentKind) {
-    setDocKind(kind);
-    fileInput.current?.click();
+    kindRef.current = kind;
+    docInput.current?.click();
+  }
+
+  function dropOn(kind: DocumentKind, files: FileList) {
+    if (busy) return;
+    if (files.length > 1) { setError("Drop one file at a time."); return; }
+    if (files[0]) upload(files[0], kind);
   }
 
   function openSource(claimId: string, document: string, page: number) {
@@ -289,21 +312,16 @@ export default function Workspace({ hosted }: { hosted: boolean }) {
   return <>
     <header className="app-header">
       <div className="topbar">
-        <div className="brand"><div className="brand-icon"><ShieldCheck size={21}/></div><span>Cashless Claims Copilot</span><span className="demo-mark" title="Use synthetic data only">Demo mode</span></div>
+        <div className="brand"><ShieldCheck size={20} aria-hidden="true"/><span>Cashless Claims Copilot</span><span className="demo-mark" title="Use synthetic data only">Demo mode</span></div>
         {!hosted && <nav className="role-nav" aria-label="Demo perspectives">{roles.map((item) =>
           <button className={role === item ? "nav-active" : ""} key={item} onClick={() => chooseRole(item)} aria-current={role === item ? "page" : undefined}>{item}</button>)}</nav>}
         <div className="header-tools">
           {hosted && access && <button className="quiet" onClick={() => { setClaims([]); setPatients([]); setId(""); setDecision(null); setShowAudit(false); void client?.auth.signOut(); }}>Sign out</button>}
-          <span className="profile-icon" title={role}><UserRound size={17} aria-hidden="true"/></span>
+          {hosted && <span className="who">{role}</span>}
         </div>
       </div>
-      {info && role !== roles[2] && <div className="header-context" aria-label="Claim context">
-        <div><b>Who has the claim?</b><span>{info.owner}</span></div>
-        <div><b>What needs to happen next?</b><span>{info.next}</span></div>
-        <div><b>{claim?.status === "Hospital action required" || claim?.status === "Queried" ? "Why is it waiting?" : "Claim status"}</b><span>{info.reason}</span></div>
-      </div>}
     </header>
-    {hosted && !roleLoaded ? <main className="page" aria-live="polite">{error || "Loading assigned claims…"}</main> : <div className={info && role !== roles[2] ? "app-frame has-context" : "app-frame"}>
+    {hosted && !roleLoaded ? <main className="page" aria-live="polite">{error || "Loading assigned claims…"}</main> : <div className="app-frame">
     <aside className="sidebar">
       {role === roles[2] ? <nav className="side-links" aria-label="Patient portal sections">
         <a className="side-active" href="#claim-status"><HeartPulse size={19}/> Claim status</a>
@@ -317,9 +335,6 @@ export default function Workspace({ hosted }: { hosted: boolean }) {
         <a href={policyUrl} target="_blank" rel="noreferrer"><ShieldCheck size={19} aria-hidden="true"/> Policy wording</a>
         {claim && <button onClick={() => setShowAudit(true)}><Wallet size={19} aria-hidden="true"/> Settlements &amp; Audit</button>}
       </nav>}
-      {role !== roles[2] && <div className="sidebar-note"><span className="status-dot" aria-hidden="true"/>
-        <div><strong>Claims Copilot</strong><small>{hosted ? "Signed-in claim workspace" : "Synthetic claims workspace"}</small></div>
-      </div>}
     </aside>
     <main className={role === roles[2] ? "page patient-page" : "page"}>
       <div className={role === roles[0] ? "sr-only" : "page-title"}>
@@ -330,92 +345,100 @@ export default function Workspace({ hosted }: { hosted: boolean }) {
       {error && <p className="error" role="alert">{error}</p>}
       {role === roles[0] && <>
         {claim && info && <Journey info={info} status={claim.status} minutes={minutes}/>}
-        <div className="panel toolbar">
-          <label className="claim-control"><FileText size={18} aria-hidden="true"/> Claims<select value={selected?.id ?? ""} onChange={(event) => setId(event.target.value)} disabled={!!busy}>
-            <option value="">{deskView === "query" ? "No query selected" : "New claim"}</option>
-            {deskClaims.map((item) => <option key={item.id} value={item.id}>{item.id} · {item.packet.patient || item.name}</option>)}
-          </select></label>
-          <label>Load sample claim<select value="" onChange={(event) => loadSample(event.target.value)} disabled={!!busy}>
-            <option value="">Choose a scenario</option>{samples.map((item) => <option key={item.id} value={item.id}>{item.id} · {item.name}</option>)}
-          </select></label>
-          <div className="stage-toggle" role="group" aria-label="Claim type">
-            <button aria-pressed={currentType === "PRE_AUTH" && deskView !== "query"} disabled={!!busy} onClick={() => chooseDeskView("PRE_AUTH")}>Pre-authorization</button>
-            <button aria-pressed={currentType === "DISCHARGE" && deskView !== "query"} disabled={!!busy} onClick={() => chooseDeskView("DISCHARGE")}>Final discharge</button>
+        <div className="toolbar" role="group" aria-label="Claim selection">
+          <label className="claim-control">Claim
+            <select value={selected?.id ?? ""} onChange={(event) => setId(event.target.value)} disabled={!!busy}>
+              <option value="">{deskView === "query" ? "No query selected" : "New claim"}</option>
+              {deskClaims.map((item) => <option key={item.id} value={item.id}>{item.id} · {item.packet.patient || item.name}</option>)}
+            </select>
+          </label>
+          <label>Sample scenario
+            <select value="" onChange={(event) => loadSample(event.target.value)} disabled={!!busy}>
+              <option value="">Load a sample…</option>{samples.map((item) => <option key={item.id} value={item.id}>{item.id} · {item.name}</option>)}
+            </select>
+          </label>
+          <div className="stage-field"><span id="stage-label">Stage</span>
+            <div className="stage-toggle" role="group" aria-labelledby="stage-label">
+              <button aria-pressed={currentType === "PRE_AUTH" && deskView !== "query"} disabled={!!busy} onClick={() => chooseDeskView("PRE_AUTH")}>Pre-authorization</button>
+              <button aria-pressed={currentType === "DISCHARGE" && deskView !== "query"} disabled={!!busy} onClick={() => chooseDeskView("DISCHARGE")}>Final discharge</button>
+            </div>
           </div>
-          <button className="primary precheck" onClick={() => { if (canPrecheck) precheck(selected); }} disabled={!!busy || !canPrecheck}>
-            <ShieldCheck size={18}/>{busy || (failedPrecheck && failedPrecheck === selected?.id ? "Retry pre-check" : "Run pre-check")}
-          </button>
         </div>
         {deskView === "query" && !selected ? <section className="panel empty-queue"><Inbox size={24}/><h2>No open insurer queries</h2>
           <p className="muted">Claims that need a hospital response appear here.</p></section> : <>
         <div className="hospital-grid">
-          <section className="panel packet-panel"><PanelTitle icon={FolderOpen} title="Adjudication Packet"
-            detail={<span className={"badge " + (attached === required.length ? "green" : "amber")}>{attached} / {required.length} required attached</span>}/>
-            {hosted && <label>Document type<select value={docKind} onChange={(event) => setDocKind(event.target.value as typeof docKind)}>{documentKinds.map((kind) => <option key={kind}>{kind}</option>)}</select></label>}
-            <label className="upload" onDragOver={(event) => event.preventDefault()} onDrop={(event) => {
-              event.preventDefault();
-              if (busy) return;
-              if (event.dataTransfer.files.length > 1) { setError("Add one file at a time."); return; }
-              const file = event.dataTransfer.files[0]; if (file) upload(file);
-            }}>
-              <span className="upload-icon"><UploadCloud size={25}/></span>
-              <strong>Click to upload or drag &amp; drop</strong>
-              <span>{hosted ? "Claim forms, clinical documents and bills" : "Synthetic claim packet or itemized bill"}</span>
-              <span className="file-types"><span>JSON</span><span>CSV</span>{hosted && <><span>PDF</span><span>JPG / PNG</span></>}<span>20 MB max</span></span>
-              <input ref={fileInput} type="file" aria-label="Add a document" disabled={!!busy}
-                accept={hosted ? ".pdf,.png,.jpg,.jpeg,.json,.csv" : ".json,.csv"}
-                onChange={(event) => { const file = event.currentTarget.files?.[0]; if (file) upload(file); event.currentTarget.value = ""; }} />
-            </label>
-            <div className="packet-list">
-              {selected?.uploads?.map((file) => <DocumentRow key={file.kind} name={file.name} detail={file.kind} />)}
-              {selected?.packet.documents.filter((kind) => !selected.uploads?.some((file) => file.kind === kind)).map((item) =>
-                <DocumentRow key={item} name={item}/>)}
+          <section className="panel readiness" aria-labelledby="readiness-title">
+            <div className="panel-head">
+              <div>
+                <h2 id="readiness-title">Handoff readiness</h2>
+                <p className="panel-sub" role="status">{busy ? busy + "…" : selected
+                  ? attached + " of " + required.length + " required documents attached" : "Add the required documents to start a claim"}</p>
+              </div>
+              {selected?.analysis && <Badge value={selected.analysis.route}/>}
             </div>
-            {selected && !hosted && <a className="source-link export-link" download={selected.id + ".json"}
-              href={"data:application/json;charset=utf-8," + encodeURIComponent(JSON.stringify(selected.packet, null, 2))}>Export packet JSON</a>}
+            <DocumentChecklist plan={plan} stage={currentType} claim={selected} documents={documents}
+              attached={attached} total={required.length} hosted={hosted}
+              canEdit={canEditConditions} canUpload={canUpload}
+              onAnswer={answerCondition} onPick={uploadFor} onDropFiles={dropOn}
+              onImport={() => packetInput.current?.click()}
+              exportHref={selected && !hosted ? "data:application/json;charset=utf-8," + encodeURIComponent(JSON.stringify(selected.packet, null, 2)) : undefined}
+              exportName={selected ? selected.id + ".json" : undefined}/>
+            {selected?.analysis && <section className="findings" aria-label="Pre-check results">
+              <h3>Pre-check results</h3>
+              {selected.analysis.findings.length
+                ? <ul>{selected.analysis.findings.map((finding, index) => <li className="finding-item" key={index}>
+                    <CircleAlert size={16} aria-hidden="true"/><div><strong>{finding.title}</strong><p>{finding.detail}</p></div></li>)}</ul>
+                : <p className="muted">Required documents are present and the claim is ready for reviewer sign-off.</p>}
+            </section>}
+            {selected?.status === "Queried" && <form className="stack findings" onSubmit={(event) => {
+              event.preventDefault();
+              void run("Sending response", async () => save(hosted ?
+                await request<Claim>(access, { action: "respond", id: selected.id, response: queryReply }) :
+                respondToQuery(selected, queryReply)));
+            }}>
+              <h3>Insurer query</h3>
+              <p className="notice">{selected.query}</p>
+              <label>Hospital response<textarea value={queryReply} onChange={(event) => setQueryReply(event.target.value)} maxLength={1000} required/></label>
+              <div><button className="secondary" disabled={!!busy || !queryReply.trim()}>Save query response</button></div>
+            </form>}
+            <div className="readiness-footer">
+              {selected && <dl className="amounts">
+                <div><dt>{currentType === "PRE_AUTH" ? "Requested pre-auth amount" : "Claimed amount"}</dt><dd>{rupees(selected.packet.declared)}</dd></div>
+                <div><dt>Estimated payable</dt><dd>{selected.analysis?.estimate == null ? "Pending" : rupees(selected.analysis.estimate)}</dd></div>
+              </dl>}
+              <div className="cta">
+                {hint && <p className="cta-hint" aria-live="polite">{hint}</p>}
+                <div className="cta-buttons">
+                  {claimReady && selected && <button className="secondary" disabled={!!busy} onClick={() => precheck(selected)}>Re-run pre-check</button>}
+                  <button className="primary" disabled={primaryDisabled} onClick={primaryAction}>{primaryLabel}</button>
+                </div>
+              </div>
+            </div>
           </section>
-          <section className="panel diagnostics"><PanelTitle icon={Activity} title="Copilot AI Diagnostics"
-            detail={<Badge value={progress >= 0 ? "Running" : selected?.analysis ? "Complete" : "Idle"}/>}/>
+          <aside className="panel diagnostics" aria-labelledby="diagnostics-title">
+            <div className="panel-head"><h2 id="diagnostics-title">Pre-check progress</h2>
+              <Badge value={progress >= 0 ? "Running" : selected?.analysis ? "Complete" : "Idle"}/></div>
             <ol className="steps diagnostic-steps" aria-live="polite">{stages.map((stage, index) => {
               const skipped = progress < 0 && selected?.analysis?.route === "Hospital action required" && index >= 2;
               const done = !skipped && (progress > index || (progress < 0 && !!selected?.analysis));
-              return <li key={stage}><span className={"step-dot " + (done ? "step-done" : progress === index ? "step-live" : "")}>{done ? <Check size={16}/> : index + 1}</span>
+              return <li key={stage}><span className={"step-dot " + (done ? "step-done" : progress === index ? "step-live" : "")}>{done ? <Check size={14} aria-hidden="true"/> : index + 1}</span>
                 <div><strong>{stage}</strong><small>{skipped ? "Waiting for hospital correction" : done ? "Complete" : progress === index ? "Running" : "Queued"}</small></div></li>;
             })}</ol>
             {selected && <div className="diagnostic-summary">
-              <div className="finding-heading"><strong>Copilot policy diagnostic</strong>
-                {selected.analysis && <span className="badge green">{selected.analysis.confidence}% confidence</span>}</div>
+              <div className="finding-heading"><strong>Policy check</strong>
+                {selected.analysis && <span className="confidence">{selected.analysis.confidence}% confidence</span>}</div>
               {selected.analysis && selected.packet.diagnosis && <p>Diagnosis · <strong>{selected.packet.diagnosis}</strong>
                 {selected.packet.icd10 && " (" + selected.packet.icd10 + ")"}</p>}
-              <p>{selected.analysis
-                ? (selected.analysis.findings.length ? "Review the findings in Handoff Readiness." : "No issues were flagged in this pre-check.")
+              <p className="muted">{selected.analysis
+                ? (selected.analysis.findings.length ? "Review the results in the readiness panel." : "No issues were flagged in this pre-check.")
                 : "Policy findings appear after you run the pre-check."}</p>
             </div>}
-          </section>
-          <section className="panel readiness"><PanelTitle icon={ClipboardCheck} title="Handoff Readiness"
-            detail={selected?.analysis && <Badge value={selected.analysis.route}/>}/>
-            {selected?.analysis ? <>
-              {selected.analysis.findings.length ? selected.analysis.findings.map((finding, index) => <div className="notice" key={index}><strong><CircleAlert size={15}/>{finding.title}</strong><p>{finding.detail}</p></div>) : <p className="muted">Required documents are present and the claim is ready for reviewer sign-off.</p>}
-              {selected.status === "Queried" && <form className="stack" onSubmit={(event) => {
-                event.preventDefault();
-                void run("Sending response", async () => save(hosted ?
-                  await request<Claim>(access, { action: "respond", id: selected.id, response: queryReply }) :
-                  respondToQuery(selected, queryReply)));
-              }}>
-                <p className="notice">{selected.query}</p>
-                <label>Hospital response<textarea value={queryReply} onChange={(event) => setQueryReply(event.target.value)} maxLength={1000} required/></label>
-                <button className="secondary" disabled={!!busy || !queryReply.trim()}>Save query response</button>
-              </form>}
-            </> : <p className="muted">Run the pre-check to see which items need attention.</p>}
-            <DocumentChecklist plan={plan} stage={currentType} claim={selected} documents={documents}
-              canEdit={canEditConditions} onAnswer={answerCondition} onUpload={hosted && !busy ? uploadFor : undefined}/>
-            {selected && <dl className="data-list handoff-amount">
-              <dt>{currentType === "PRE_AUTH" ? "Requested pre-auth amount" : "Claimed amount"}</dt><dd>{rupees(selected.packet.declared)}</dd>
-              <dt>Estimated payable</dt><dd>{selected.analysis?.estimate == null ? "Pending" : rupees(selected.analysis.estimate)}</dd>
-            </dl>}
-            <button className="primary full" disabled={!!busy || selected?.status !== "Ready to submit"} onClick={() => { if (selected) submit(selected); }}>Submit to insurer</button>
-          </section>
+          </aside>
         </div>
+        <input ref={docInput} type="file" hidden aria-label="Choose a document to upload" accept=".pdf,.png,.jpg,.jpeg"
+          onChange={(event) => { const file = event.currentTarget.files?.[0]; const kind = kindRef.current; if (file && kind) upload(file, kind); event.currentTarget.value = ""; }}/>
+        <input ref={packetInput} type="file" hidden aria-label="Import a claim packet" accept=".json,.csv"
+          onChange={(event) => { const file = event.currentTarget.files?.[0]; if (file) upload(file); event.currentTarget.value = ""; }}/>
         {selected && <footer className="claim-footer"><span><FileText size={16}/> {selected.id} · {selected.name}</span>
           {selected.packet.hospital && <span><Hospital size={16}/> {selected.packet.hospital}</span>}
           {selected.packet.policyNumber && <span><ShieldCheck size={16}/> Policy {selected.packet.policyNumber}</span>}</footer>}
@@ -483,55 +506,81 @@ export default function Workspace({ hosted }: { hosted: boolean }) {
   </>;
 }
 
-function PanelTitle({ icon: Icon, title, detail }: { icon: LucideIcon; title: string; detail?: ReactNode }) {
-  return <div className="panel-title"><span className="panel-icon"><Icon size={19} aria-hidden="true"/></span><h2>{title}</h2>{detail}</div>;
-}
+type ChecklistProps = {
+  plan: DocumentRequirement[]; stage: Claim["packet"]["type"]; claim?: Claim; documents: Set<string>;
+  attached: number; total: number; hosted: boolean; canEdit: boolean; canUpload: boolean;
+  onAnswer: (claim: Claim, key: ConditionKey, value: boolean) => void;
+  onPick: (kind: DocumentKind) => void; onDropFiles: (kind: DocumentKind, files: FileList) => void;
+  onImport: () => void; exportHref?: string; exportName?: string;
+};
 
-function DocumentChecklist({ plan, stage, claim, documents, canEdit, onAnswer, onUpload }: {
-  plan: DocumentRequirement[]; stage: Claim["packet"]["type"]; claim?: Claim; documents: Set<string>; canEdit: boolean;
-  onAnswer: (claim: Claim, key: ConditionKey, value: boolean) => void; onUpload?: (kind: DocumentKind) => void;
-}) {
+function DocumentChecklist(props: ChecklistProps) {
+  const { plan, stage, claim, documents } = props;
   const group = (level: DocumentRequirement["level"]) => plan.filter((item) => item.level === level);
   const questions = (Object.keys(conditionQuestions) as ConditionKey[]).filter((key) => conditionQuestions[key].stage === stage);
-  const status = (item: DocumentRequirement) => {
-    const verified = claim?.packet.documents.includes(item.kind);
-    if (verified) return <span className="check-present"><Check size={13} aria-hidden="true"/>Attached</span>;
-    if (documents.has(item.kind)) return <span className="check-pending">Pending check</span>;
-    if (item.level !== "required") return <span className="check-muted">{item.level === "conditional" ? "If needed" : item.level === "on-file" ? "On file" : "Later"}</span>;
-    return onUpload ? <button type="button" className="check-missing" onClick={() => onUpload(item.kind)} aria-label={"Upload " + item.kind}>
-      <UploadCloud size={13} aria-hidden="true"/>Missing · upload</button> : <span className="check-missing">Missing</span>;
-  };
-  const list = (items: DocumentRequirement[], muted = false) => <ul className={"checklist" + (muted ? " checklist-muted" : "")}>
-    {items.map((item) => <li key={item.kind}><span className="check-name">{item.kind}<small>{item.note}</small></span>{status(item)}</li>)}
-  </ul>;
-  const onFile = group("on-file"), later = group("later"), conditional = group("conditional");
-  return <div className="doc-checklist">
-    {claim && questions.length > 0 && <fieldset className="conditions" disabled={!canEdit}>
-      <legend className="checklist-title">About this admission</legend>
-      {questions.map((key) => <div className="condition" key={key}>
+  const row = (item: DocumentRequirement) => <DocRow key={item.kind} item={item} claim={claim} known={documents.has(item.kind)}
+    canUpload={props.canUpload} onPick={props.onPick} onDropFiles={props.onDropFiles}/>;
+  const conditional = group("conditional"), onFile = group("on-file"), later = group("later");
+  return <div className="docs">
+    <div className="docs-toolbar">
+      <div className="progress" role="progressbar" aria-label="Required documents attached" aria-valuemin={0} aria-valuemax={props.total} aria-valuenow={props.attached}>
+        <span style={{ width: (props.total ? props.attached / props.total * 100 : 0) + "%" }}/>
+      </div>
+      <div className="docs-tools">
+        <button type="button" className="quiet" onClick={props.onImport}><FileText size={15} aria-hidden="true"/>Import packet</button>
+        {props.exportHref && <a className="source-link" href={props.exportHref} download={props.exportName}>Export JSON</a>}
+      </div>
+    </div>
+    <p className="docs-help">{props.hosted
+      ? "Drop a PDF, JPG or PNG on a document row, or use its Upload button. 20 MB max."
+      : "Demo mode reads documents from a claim packet. Import a JSON packet or load a sample to fill this list."}</p>
+    {claim && questions.length > 0 && <fieldset className="conditions" disabled={!props.canEdit}>
+      <legend>About this admission</legend>
+      <div className="condition-grid">{questions.map((key) => <div className="condition" key={key}>
         <span>{conditionQuestions[key].question}</span>
         <div className="yes-no" role="group" aria-label={conditionQuestions[key].question}>
           {[true, false].map((value) => <button type="button" key={String(value)} aria-pressed={(claim.packet[key] ?? false) === value}
-            onClick={() => onAnswer(claim, key, value)}>{value ? "Yes" : "No"}</button>)}
+            onClick={() => props.onAnswer(claim, key, value)}>{value ? "Yes" : "No"}</button>)}
         </div>
-      </div>)}
+      </div>)}</div>
     </fieldset>}
-    <h3 className="checklist-title">Required for {stage === "PRE_AUTH" ? "pre-authorization" : "final settlement"}</h3>
-    {list(group("required"))}
-    {conditional.length > 0 && <><h3 className="checklist-title">If applicable</h3>{list(conditional)}</>}
-    {(onFile.length > 0 || later.length > 0) && <details className="checklist-later">
+    <h3 className="group-title">Required for {stage === "PRE_AUTH" ? "pre-authorization" : "final settlement"}</h3>
+    <ul className="doc-list">{group("required").map(row)}</ul>
+    {conditional.length > 0 && <><h3 className="group-title">If applicable</h3><ul className="doc-list">{conditional.map(row)}</ul></>}
+    {(onFile.length > 0 || later.length > 0) && <details className="docs-later">
       <summary>{onFile.length ? "Already on file from pre-auth (" + onFile.length + ")" : "Due at discharge (" + later.length + ")"}</summary>
-      {list([...onFile, ...later], true)}
+      <ul className="doc-list">{[...onFile, ...later].map(row)}</ul>
     </details>}
   </div>;
 }
 
-function DocumentRow({ name, detail }: { name: string; detail?: string }) {
-  return <div className="document-row">
-    <span className="document-icon"><FileText size={16} aria-hidden="true"/></span>
-    <span className="document-name"><strong>{name}</strong>{detail && <small>{detail}</small>}</span>
-    <span className="badge green"><Check size={13} aria-hidden="true"/> Attached</span>
-  </div>;
+const docStateLabel = { attached: "Attached", uploaded: "Uploaded", missing: "Missing", optional: "If needed", "on-file": "On file", later: "Later" } as const;
+
+function DocRow({ item, claim, known, canUpload, onPick, onDropFiles }: {
+  item: DocumentRequirement; claim?: Claim; known: boolean; canUpload: boolean;
+  onPick: (kind: DocumentKind) => void; onDropFiles: (kind: DocumentKind, files: FileList) => void;
+}) {
+  const [over, setOver] = useState(false);
+  const file = claim?.uploads?.find((entry) => entry.kind === item.kind);
+  const verified = !!claim?.packet.documents.includes(item.kind);
+  const state = verified ? "attached" : known ? "uploaded" : item.level === "required" ? "missing"
+    : item.level === "conditional" ? "optional" : item.level === "on-file" ? "on-file" : "later";
+  const accepts = canUpload && (state === "missing" || state === "optional" || state === "uploaded" || state === "attached");
+  const Icon = state === "attached" ? CircleCheck : state === "uploaded" ? Clock3 : state === "missing" ? CircleDashed : Minus;
+  const detail = state === "uploaded" ? (file?.name ?? item.kind) + " · checked when you run the pre-check" : file?.name ?? item.note;
+  return <li className={"doc-row doc-" + state + (over ? " doc-over" : "")}
+    onDragOver={accepts ? (event) => { event.preventDefault(); setOver(true); } : undefined}
+    onDragLeave={accepts ? () => setOver(false) : undefined}
+    onDrop={accepts ? (event) => { event.preventDefault(); setOver(false); onDropFiles(item.kind, event.dataTransfer.files); } : undefined}>
+    <span className="doc-icon" aria-hidden="true"><Icon size={18}/></span>
+    <div className="doc-text"><strong>{item.kind}</strong><small>{detail}</small></div>
+    <div className="doc-status">
+      <span className="doc-state-text">{docStateLabel[state]}</span>
+      {accepts && <button type="button" className={"doc-upload " + (state === "missing" ? "secondary" : "quiet")} onClick={() => onPick(item.kind)}
+        aria-label={(state === "missing" || state === "optional" ? "Upload " : "Replace ") + item.kind}>
+        <Upload size={14} aria-hidden="true"/>{state === "missing" || state === "optional" ? "Upload" : "Replace"}</button>}
+    </div>
+  </li>;
 }
 
 function Modal({ labelledBy, onDismiss, children }: { labelledBy: string; onDismiss: () => void; children: ReactNode }) {
@@ -578,13 +627,10 @@ function Badge({ value }: { value: string }) {
 
 function Journey({ info, status, minutes }: { info: ReturnType<typeof journey>; status: string; minutes: number }) {
   return <section className="journey" aria-label="Claim journey">
-    <div className="journey-item"><span className="journey-icon owner-icon"><span className="status-dot"/></span>
-      <div><small>Who has the claim?</small><strong>{info.owner}</strong></div></div>
-    <div className="journey-item"><span className="journey-icon next-icon"><Inbox size={19}/></span>
-      <div><small>Next step</small><strong>{info.next}</strong></div></div>
-    <div className="journey-item"><span className="journey-icon"><Clock3 size={19}/></span>
-      <div><small>{["Draft", "Ready to submit", "Approved", "Rejected"].includes(status) ? "Status detail" : "Delay reason"}</small><strong>{info.reason}</strong></div></div>
-    <div className="journey-item"><div><small>Time in stage</small><strong>{minutes ? minutes + " min" : "Under 1 min"}</strong></div></div>
+    <div><small>With</small><strong>{info.owner}</strong></div>
+    <div><small>Next step</small><strong>{info.next}</strong></div>
+    <div><small>{["Draft", "Ready to submit", "Approved", "Rejected"].includes(status) ? "Status" : "Waiting because"}</small><strong>{info.reason}</strong></div>
+    <div><small>Time in stage</small><strong>{minutes ? minutes + " min" : "Under 1 min"}</strong></div>
   </section>;
 }
 
