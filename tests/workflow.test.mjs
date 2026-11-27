@@ -136,6 +136,54 @@ test("extraction retries busy responses and can use a backup model", async (t) =
   assert.ok(calls.at(-1).includes("backup-model"));
 });
 
+test("OpenRouter backs up Gemini and reports both failures", async (t) => {
+  const names = ["GEMINI_API_KEY", "OPENROUTER_API_KEY", "OPENROUTER_MODEL", "GEMINI_RETRY_MS", "GEMINI_FALLBACK_MODEL"];
+  const saved = Object.fromEntries(names.map((name) => [name, process.env[name]]));
+  t.after(() => { for (const name of names) { if (saved[name] === undefined) delete process.env[name]; else process.env[name] = saved[name]; } });
+  for (const name of names) delete process.env[name];
+  process.env.GEMINI_RETRY_MS = "0";
+  const sample = samples.find((item) => item.id === "CLM-002");
+  const file = { name: "summary.pdf", path: "example", kind: "Signed discharge summary" };
+  const download = async () => new Blob(["%PDF-1.7 fixture"], { type: "application/pdf" });
+  const router = (status = 200) => status === 200
+    ? Response.json({ choices: [{ message: { content: "```json\n" + JSON.stringify({ verifiedKinds: [file.kind], policyUin: null }) + "\n```" } }] })
+    : Response.json({ error: { message: "rate limited upstream" } }, { status });
+  const gemini503 = () => Response.json({ error: { message: "high demand" } }, { status: 503 });
+  const calls = [];
+  const provider = t.mock.method(globalThis, "fetch", async (url, init) => {
+    calls.push({ url: String(url), body: init?.body });
+    return String(url).includes("openrouter.ai") ? router() : gemini503();
+  });
+
+  // OpenRouter alone: sends the document as a file part and tolerates fenced JSON with nulls.
+  process.env.OPENROUTER_API_KEY = "router-test";
+  process.env.OPENROUTER_MODEL = "free-vision-model";
+  const only = await extractPacket(sample.packet, [file], download);
+  assert.ok(only.documents.includes(file.kind));
+  assert.equal(calls.length, 1);
+  const sent = JSON.parse(calls[0].body);
+  assert.equal(sent.model, "free-vision-model");
+  assert.ok(sent.messages[0].content.some((part) => part.type === "file" && part.file.file_data.startsWith("data:application/pdf;base64,")));
+
+  // Gemini stays busy: the same documents are sent to OpenRouter and the claim still analyzes.
+  calls.length = 0;
+  process.env.GEMINI_API_KEY = "gemini-test";
+  const recovered = await extractPacket(sample.packet, [file], download);
+  assert.ok(recovered.documents.includes(file.kind));
+  assert.equal(calls.filter((call) => call.url.includes("generativelanguage")).length, 4);
+  assert.ok(calls.at(-1).url.includes("openrouter.ai"));
+
+  // Both providers fail: the message names both.
+  provider.mock.mockImplementation(async (url) => String(url).includes("openrouter.ai") ? router(429) : gemini503());
+  await assert.rejects(extractPacket(sample.packet, [file], download),
+    (error) => /Gemini extraction failed \(HTTP 503\)/.test(error.message) && /Backup provider \(OpenRouter\).*rate-limited/.test(error.message));
+
+  // Bad documents are not sent to a backup provider.
+  calls.length = 0;
+  await assert.rejects(extractPacket(sample.packet, [file], async () => new Blob(["xyz"])), /contents/);
+  assert.equal(calls.length, 0);
+});
+
 test("co-pay is applied once to the admissible amount", () => {
   const packet = samples.find((item) => item.id === "CLM-015").packet;
   assert.equal(analyze(packet).estimate, 4132500);
