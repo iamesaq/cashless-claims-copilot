@@ -10,9 +10,13 @@ type LoginProps = {
   ready?: boolean;
   busy?: boolean;
   error?: string;
+  judgeRoles?: string[];
+  onJudge?: (role: string) => Promise<void>;
 };
 
-export default function LoginScreen({ onSignIn, ready = true, busy = false, error }: LoginProps) {
+const roleLabels: Record<string, string> = { hospital: "Hospital Desk", reviewer: "Reviewer Workbench", patient: "Patient Portal" };
+
+export default function LoginScreen({ onSignIn, ready = true, busy = false, error, judgeRoles = [], onJudge }: LoginProps) {
   const [visible, setVisible] = useState(false);
   const demo = !onSignIn;
 
@@ -69,6 +73,11 @@ export default function LoginScreen({ onSignIn, ready = true, busy = false, erro
             {busy ? "Signing in…" : "Continue to Workspace"}
           </button>
         </form>}
+        {onJudge && judgeRoles.length > 0 && <div className={styles.form} role="group" aria-label="Judge access">
+          <label>Judge access · no account needed</label>
+          {judgeRoles.map((role) => <button key={role} type="button" className={styles.continue} disabled={!ready || busy}
+            onClick={() => void onJudge(role)}>Open {roleLabels[role] ?? role}</button>)}
+        </div>}
       </section>
     </main>
 
