@@ -69,6 +69,9 @@ export default function LoginScreen({ onSignIn, ready = true, busy = false, erro
             {busy ? "Signing in…" : "Continue to Workspace"}
           </button>
         </form>}
+        {!demo && <div className={styles.form}>
+          <Link className={styles.continue} href="/judge">Judge login</Link>
+        </div>}
       </section>
     </main>
 
