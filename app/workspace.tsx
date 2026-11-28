@@ -37,11 +37,6 @@ export default function Workspace({ hosted }: { hosted: boolean }) {
   const signedInUser = useRef<string | null>(null);
   const [roleLoaded, setRoleLoaded] = useState(!hosted);
   const [ready, setReady] = useState(false);
-  const [judgeRoles, setJudgeRoles] = useState<string[]>([]);
-  useEffect(() => {
-    if (!hosted) return;
-    fetch("/api/judge", { cache: "no-store" }).then((response) => response.json()).then((data) => setJudgeRoles(data.roles ?? [])).catch(() => setJudgeRoles([]));
-  }, [hosted]);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState("");
   const [progress, setProgress] = useState(-1);
@@ -347,18 +342,7 @@ export default function Workspace({ hosted }: { hosted: boolean }) {
     });
   }
 
-  async function judgeLogin(chosen: string) {
-    if (!client) return;
-    await run("Signing in", async () => {
-      const response = await fetch("/api/judge", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ role: chosen }) });
-      const data = await response.json().catch(() => ({}));
-      if (!response.ok) throw new Error(data.error ?? "Judge sign-in failed.");
-      const { error: failure } = await client.auth.setSession({ access_token: data.access_token, refresh_token: data.refresh_token });
-      if (failure) throw new Error(failure.message);
-    });
-  }
-
-  if (hosted && !access) return <LoginScreen onSignIn={login} ready={ready} busy={!!busy} error={error} judgeRoles={judgeRoles} onJudge={judgeLogin}/>;
+  if (hosted && !access) return <LoginScreen onSignIn={login} ready={ready} busy={!!busy} error={error}/>;
 
   return <>
     <header className="app-header">
